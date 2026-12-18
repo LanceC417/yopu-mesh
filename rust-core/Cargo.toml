@@ -1,0 +1,13 @@
+[package]
+name = "ymesh-core"
+version = "0.1.0"
+edition = "2021"
+description = "YMesh Rust core: tailscale-rs wrapper for HarmonyOS"
+license = "BSD-3-Clause"
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+# TODO(阶段1止损门): 接入 tailscale-rs，版本锁定后在此声明。
+# tailscale = { git = "https://github.com/tailscale/tailscale-rs", rev = "<pin>" }
