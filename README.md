@@ -35,4 +35,4 @@ docs/         立项任务卡与设计文档
 
 ## 许可证
 
-待定（开源意向；tailscale-rs 为 BSD 协议，其版权声明须保留）。
+BSD 3-Clause，与上游 tailscale-rs 同协议，见 [LICENSE](LICENSE)。
