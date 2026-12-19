@@ -1,0 +1,592 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "YOPU Mesh entry module"
+    },
+    {
+      "name": "entryability_desc",
+      "value": "Put your devices in a private network only you can access"
+    },
+    {
+      "name": "entryability_label",
+      "value": "YOPU Mesh"
+    },
+    {
+      "name": "brand_name",
+      "value": "YOPU Mesh"
+    },
+    {
+      "name": "brand_en",
+      "value": "YMESH"
+    },
+    {
+      "name": "tagline",
+      "value": "Put your devices in a private network only you can access"
+    },
+    {
+      "name": "disclaimer",
+      "value": "Unofficial client · Compatible with Tailscale networks"
+    },
+    {
+      "name": "common_cancel",
+      "value": "Cancel"
+    },
+    {
+      "name": "common_back",
+      "value": "Back"
+    },
+    {
+      "name": "common_settings",
+      "value": "Settings"
+    },
+    {
+      "name": "common_about",
+      "value": "About"
+    },
+    {
+      "name": "common_device_detail",
+      "value": "Device details"
+    },
+    {
+      "name": "common_login",
+      "value": "Sign in"
+    },
+    {
+      "name": "common_signing_in",
+      "value": "Signing in…"
+    },
+    {
+      "name": "login_subtitle",
+      "value": "Join with your existing Tailscale network identity. No separate account is created."
+    },
+    {
+      "name": "login_browser",
+      "value": "Sign in with browser"
+    },
+    {
+      "name": "login_authkey",
+      "value": "Sign in with auth key"
+    },
+    {
+      "name": "login_waiting_title",
+      "value": "Connecting to Tailscale…"
+    },
+    {
+      "name": "login_waiting_body",
+      "value": "Fetching the authorization link from the coordination server. The sign-in page will open inside the app."
+    },
+    {
+      "name": "login_waiting_preview",
+      "value": "First-time sign-in requires your Tailscale account; you'll return here automatically once done."
+    },
+    {
+      "name": "login_authkey_desc",
+      "value": "Create an auth key in the Tailscale admin console and paste it below. It stays on this device."
+    },
+    {
+      "name": "login_authkey_preview",
+      "value": "The auth key is sent directly to Tailscale's coordination server for this sign-in and isn't stored on this device."
+    },
+    {
+      "name": "login_err_empty",
+      "value": "Enter an auth key"
+    },
+    {
+      "name": "login_err_format",
+      "value": "Invalid auth key format. It must start with tskey-"
+    },
+    {
+      "name": "login_err_failed",
+      "value": "Sign-in failed. Please try again."
+    },
+    {
+      "name": "login_err_rejected",
+      "value": "The auth key was rejected or has expired. Create a new one and try again."
+    },
+    {
+      "name": "login_err_network",
+      "value": "Couldn't reach the coordination server. Check your network and try again."
+    },
+    {
+      "name": "login_err_session_expired",
+      "value": "Your session has expired. Please sign in again."
+    },
+    {
+      "name": "login_web_title",
+      "value": "Sign in to Tailscale"
+    },
+    {
+      "name": "login_web_hint",
+      "value": "You'll return to the app automatically after signing in"
+    },
+    {
+      "name": "login_web_external",
+      "value": "Open in browser"
+    },
+    {
+      "name": "login_err_dialog",
+      "value": "Couldn't open the input dialog. Please try again."
+    },
+    {
+      "name": "login_preview_footer",
+      "value": "Experimental tailscale-rs core · Your credentials stay on this device"
+    },
+    {
+      "name": "home_eyebrow",
+      "value": "YOUR PRIVATE NETWORK"
+    },
+    {
+      "name": "home_title",
+      "value": "My private network"
+    },
+    {
+      "name": "state_connected",
+      "value": "Connected"
+    },
+    {
+      "name": "state_connecting",
+      "value": "Connecting…"
+    },
+    {
+      "name": "state_disconnected",
+      "value": "Not connected"
+    },
+    {
+      "name": "state_connected_detail",
+      "value": "This device is connected to your Tailscale network"
+    },
+    {
+      "name": "state_connecting_detail",
+      "value": "Connecting to your tailnet"
+    },
+    {
+      "name": "state_disconnected_detail",
+      "value": "Turn on the switch to connect this device to your Tailscale network"
+    },
+    {
+      "name": "preview_banner",
+      "value": "Preview mode · Demo data; the real engine isn't integrated yet"
+    },
+    {
+      "name": "devices_section",
+      "value": "Devices"
+    },
+    {
+      "name": "devices_meta_offline",
+      "value": "%d online when last seen"
+    },
+    {
+      "name": "devices_meta_online",
+      "value": "%d online · %d total"
+    },
+    {
+      "name": "device_online",
+      "value": "Online"
+    },
+    {
+      "name": "device_seen_now",
+      "value": "Now"
+    },
+    {
+      "name": "device_offline",
+      "value": "Offline"
+    },
+    {
+      "name": "devices_empty_title",
+      "value": "No devices yet"
+    },
+    {
+      "name": "devices_empty_body",
+      "value": "Devices will appear here after you add them to your tailnet in the Tailscale admin console."
+    },
+    {
+      "name": "footer_preview",
+      "value": "Preview mode"
+    },
+    {
+      "name": "devices_a11y_online",
+      "value": "%s, online, latency %d milliseconds, %s"
+    },
+    {
+      "name": "devices_a11y_offline",
+      "value": "%s, offline, %s"
+    },
+    {
+      "name": "devices_a11y_online_simple",
+      "value": "%s, online, %s"
+    },
+    {
+      "name": "devices_a11y_hint",
+      "value": "Double tap to view device details"
+    },
+    {
+      "name": "detail_tailnet",
+      "value": "Tailnet address"
+    },
+    {
+      "name": "detail_copy_ip",
+      "value": "Copy IP"
+    },
+    {
+      "name": "detail_copied",
+      "value": "Copied"
+    },
+    {
+      "name": "detail_copy_ip_a11y_copied",
+      "value": "IP address copied"
+    },
+    {
+      "name": "detail_copy_ip_a11y",
+      "value": "Copy the IP address of %s, %s"
+    },
+    {
+      "name": "detail_magicdns",
+      "value": "MagicDNS name"
+    },
+    {
+      "name": "detail_latency",
+      "value": "Latency"
+    },
+    {
+      "name": "detail_last_seen",
+      "value": "Last seen"
+    },
+    {
+      "name": "detail_key_expiry",
+      "value": "Key expiry"
+    },
+    {
+      "name": "detail_unavailable",
+      "value": "Device unavailable"
+    },
+    {
+      "name": "toast_copied_ip",
+      "value": "Copied %s"
+    },
+    {
+      "name": "toast_copy_failed",
+      "value": "Copy failed. Please try again."
+    },
+    {
+      "name": "power_disconnect",
+      "value": "Disconnect private network"
+    },
+    {
+      "name": "power_cancel",
+      "value": "Cancel connection"
+    },
+    {
+      "name": "power_connect",
+      "value": "Connect private network"
+    },
+    {
+      "name": "power_hint",
+      "value": "Double tap to toggle connection state"
+    },
+    {
+      "name": "settings_not_signed_in",
+      "value": "Not signed in"
+    },
+    {
+      "name": "settings_sign_out",
+      "value": "Sign out"
+    },
+    {
+      "name": "settings_sign_out_title",
+      "value": "Sign out?"
+    },
+    {
+      "name": "settings_sign_out_message",
+      "value": "Signing out clears the local session. You'll need to sign in again with browser authorization or an auth key."
+    },
+    {
+      "name": "settings_account",
+      "value": "Account"
+    },
+    {
+      "name": "settings_connection",
+      "value": "Connection"
+    },
+    {
+      "name": "settings_auto_reconnect",
+      "value": "Auto reconnect"
+    },
+    {
+      "name": "settings_auto_reconnect_desc",
+      "value": "Reconnect automatically after a drop or network change"
+    },
+    {
+      "name": "settings_keep_alive",
+      "value": "Background keep-alive"
+    },
+    {
+      "name": "settings_keep_alive_desc",
+      "value": "Keep the connection alive in the background"
+    },
+    {
+      "name": "settings_preview_note",
+      "value": "In preview mode these switches are only saved on this device; real auto reconnect and background keep-alive will work once the engine is integrated."
+    },
+    {
+      "name": "settings_engine",
+      "value": "Engine"
+    },
+    {
+      "name": "settings_engine_status",
+      "value": "Engine status"
+    },
+    {
+      "name": "settings_engine_preview",
+      "value": "Not integrated · Preview mode"
+    },
+    {
+      "name": "settings_engine_running",
+      "value": "Running"
+    },
+    {
+      "name": "settings_core_component",
+      "value": "Core component"
+    },
+    {
+      "name": "core_preview_value",
+      "value": "%s (not yet integrated)"
+    },
+    {
+      "name": "settings_about_entry",
+      "value": "About YOPU Mesh"
+    },
+    {
+      "name": "settings_appearance",
+      "value": "Appearance"
+    },
+    {
+      "name": "settings_theme_row",
+      "value": "Theme"
+    },
+    {
+      "name": "settings_account_tailscale_login",
+      "value": "Signed in with Tailscale"
+    },
+    {
+      "name": "common_ok",
+      "value": "OK"
+    },
+    {
+      "name": "settings_language",
+      "value": "Language"
+    },
+    {
+      "name": "theme_system",
+      "value": "System"
+    },
+    {
+      "name": "theme_light",
+      "value": "Light"
+    },
+    {
+      "name": "theme_dark",
+      "value": "Dark"
+    },
+    {
+      "name": "lang_system",
+      "value": "System"
+    },
+    {
+      "name": "lang_zh",
+      "value": "简体中文"
+    },
+    {
+      "name": "lang_en",
+      "value": "English"
+    },
+    {
+      "name": "about_project",
+      "value": "Project"
+    },
+    {
+      "name": "about_project_value",
+      "value": "YOPU Mesh / YMESH"
+    },
+    {
+      "name": "about_stack",
+      "value": "Tech stack"
+    },
+    {
+      "name": "about_runtime",
+      "value": "Runtime"
+    },
+    {
+      "name": "about_version",
+      "value": "Version"
+    },
+    {
+      "name": "about_author",
+      "value": "Author"
+    },
+    {
+      "name": "about_license",
+      "value": "License"
+    },
+    {
+      "name": "about_source",
+      "value": "Source code"
+    },
+    {
+      "name": "about_upstream",
+      "value": "Upstream project"
+    },
+    {
+      "name": "about_notices",
+      "value": "Notices"
+    },
+    {
+      "name": "about_notice_1",
+      "value": "Unofficial client, not affiliated with Tailscale, Inc. Compatible with Tailscale networks without rebuilding the core engine."
+    },
+    {
+      "name": "about_notice_2",
+      "value": "Experimental software: tailscale-rs is incomplete and its cryptography has not been audited. Do not use it in production or for sensitive scenarios."
+    },
+    {
+      "name": "about_notice_3",
+      "value": "HarmonyOS allows only one system VPN at a time; when ClashH is installed, enable only one at a time."
+    },
+    {
+      "name": "about_notice_4",
+      "value": "The UI shell is released under BSD-3-Clause, retaining the upstream BSD copyright notice."
+    },
+    {
+      "name": "about_link_failed",
+      "value": "Unable to open link"
+    },
+    {
+      "name": "value_plain",
+      "value": "%s"
+    },
+    {
+      "name": "common_close",
+      "value": "Close"
+    },
+    {
+      "name": "common_confirm",
+      "value": "OK"
+    },
+    {
+      "name": "common_save",
+      "value": "Save"
+    },
+    {
+      "name": "settings_device_admin",
+      "value": "Device management"
+    },
+    {
+      "name": "settings_api_credentials",
+      "value": "Tailscale API credentials"
+    },
+    {
+      "name": "settings_api_configured",
+      "value": "Configured"
+    },
+    {
+      "name": "settings_api_unconfigured",
+      "value": "Not configured"
+    },
+    {
+      "name": "settings_api_dialog_title",
+      "value": "Configure Tailscale API"
+    },
+    {
+      "name": "settings_api_dialog_desc",
+      "value": "Create an OAuth client with the devices:core scope in the Tailscale admin console, then enter its Client ID and Secret. Used to delete offline devices. Credentials stay on this device."
+    },
+    {
+      "name": "settings_api_client_id",
+      "value": "OAuth Client ID"
+    },
+    {
+      "name": "settings_api_client_secret",
+      "value": "OAuth Client Secret"
+    },
+    {
+      "name": "settings_api_incomplete",
+      "value": "Enter both Client ID and Secret"
+    },
+    {
+      "name": "toast_api_saved",
+      "value": "API credentials saved"
+    },
+    {
+      "name": "delete_device",
+      "value": "Delete device"
+    },
+    {
+      "name": "delete_device_title",
+      "value": "Delete this device?"
+    },
+    {
+      "name": "delete_device_message",
+      "value": "This removes the offline device from your tailnet. This cannot be undone; re-joining requires authorizing it again."
+    },
+    {
+      "name": "toast_device_deleted",
+      "value": "Device deleted"
+    },
+    {
+      "name": "toast_delete_failed",
+      "value": "Delete failed. Check credentials or network."
+    },
+    {
+      "name": "toast_api_not_configured",
+      "value": "Configure Tailscale API credentials in Settings first"
+    },
+    {
+      "name": "device_this",
+      "value": "This device"
+    },
+    {
+      "name": "devices_loading",
+      "value": "Loading devices…"
+    },
+    {
+      "name": "settings_api_clear",
+      "value": "Clear saved credentials"
+    },
+    {
+      "name": "toast_api_cleared",
+      "value": "API credentials cleared"
+    },
+    {
+      "name": "settings_identity_backup",
+      "value": "Back up node identity"
+    },
+    {
+      "name": "settings_identity_restore",
+      "value": "Restore node identity"
+    },
+    {
+      "name": "toast_identity_backup_ok",
+      "value": "Node identity backed up"
+    },
+    {
+      "name": "toast_identity_backup_fail",
+      "value": "Backup failed (not signed in?)"
+    },
+    {
+      "name": "toast_identity_restore_ok",
+      "value": "Node identity restored; reopen the app"
+    },
+    {
+      "name": "toast_identity_restore_fail",
+      "value": "Restore failed (no backup found)"
+    },
+    {
+      "name": "toast_identity_restore_disconnect",
+      "value": "Disconnect first before restoring node identity"
+    },
+    {
+      "name": "toast_vpn_start_failed",
+      "value": "Couldn't start VPN. Check another VPN (e.g. ClashH) isn't active and grant system permission."
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+# Release obfuscation stays off until the Rust / NAPI bridge and native UI are stable.
+# Enable rules together with an on-device regression pass before shipping release builds.

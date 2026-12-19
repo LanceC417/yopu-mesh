@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "YOPU组网 / YMesh HarmonyOS entry module",
+  "main": "",
+  "author": "YOPU",
+  "license": "BSD-3-Clause",
+  "dependencies": {
+    "libymeshcore.so": "file:./src/main/cpp/types/libymeshcore"
+  }
+}

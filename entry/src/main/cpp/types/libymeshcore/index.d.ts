@@ -1,0 +1,13 @@
+export const version: () => string;
+export const loginStart: (dataDir: string, authKey: string, hostname: string) => void;
+export const loginStartTun: (dataDir: string, authKey: string, hostname: string, tunFd: number) => void;
+export const warmStart: (dataDir: string, hostname: string) => void;
+export const attachTun: (tunFd: number) => number;
+export const detachTun: () => number;
+export const readStatusFile: (dataDir: string) => string;
+export const clearStatusFile: (dataDir: string) => void;
+export const backupIdentity: (dataDir: string) => number;
+export const restoreIdentity: (dataDir: string) => number;
+export const status: () => string;
+export const stop: () => void;
+export const logout: (dataDir: string) => void;

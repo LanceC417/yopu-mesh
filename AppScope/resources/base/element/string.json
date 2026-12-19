@@ -1,1 +1,5 @@
-{"string":[{"name":"app_name","value":"YOPU组网"}]}
+{
+  "string": [
+    { "name": "app_name", "value": "YOPU组网" }
+  ]
+}

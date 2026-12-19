@@ -6,6 +6,9 @@ build/
 *.app
 local.properties
 .cxx/
+.idea/
+.sign/
+sign-config.json5
 
 # Rust
 rust-core/target/
@@ -18,3 +21,7 @@ rust-core/target/
 
 # 系统
 .DS_Store
+
+# 本地上游检出（构建脚本按补丁重建）
+.upstream/
+entry/src/main/cpp/libs/

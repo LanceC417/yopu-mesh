@@ -1,1 +1,220 @@
-{"color": [{"name": "start_window_background", "value": "#000000"}]}
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#F2F3F6"
+    },
+    {
+      "name": "brand_ink",
+      "value": "#000000"
+    },
+    {
+      "name": "brand_signal",
+      "value": "#00B45F"
+    },
+    {
+      "name": "brand_white",
+      "value": "#17181C"
+    },
+    {
+      "name": "brand_body",
+      "value": "#4B4F57"
+    },
+    {
+      "name": "brand_muted",
+      "value": "#6B6F77"
+    },
+    {
+      "name": "brand_faint",
+      "value": "#8A8D95"
+    },
+    {
+      "name": "brand_pill",
+      "value": "#EEF1F4"
+    },
+    {
+      "name": "brand_pill_border",
+      "value": "#DCE0E6"
+    },
+    {
+      "name": "brand_pill_text",
+      "value": "#17181C"
+    },
+    {
+      "name": "app_background",
+      "value": "#F2F3F6"
+    },
+    {
+      "name": "app_background_top",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "text_primary",
+      "value": "#17181C"
+    },
+    {
+      "name": "text_secondary",
+      "value": "#5E626B"
+    },
+    {
+      "name": "text_muted",
+      "value": "#8A8D95"
+    },
+    {
+      "name": "text_faint",
+      "value": "#A6AAB2"
+    },
+    {
+      "name": "surface_card",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "surface_raised",
+      "value": "#EBEDF1"
+    },
+    {
+      "name": "hairline",
+      "value": "#E5E7EC"
+    },
+    {
+      "name": "card_border",
+      "value": "#E5E7EC"
+    },
+    {
+      "name": "icon_bg",
+      "value": "#0F000000"
+    },
+    {
+      "name": "brand_on",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "brand_soft_text",
+      "value": "#0A8A4E"
+    },
+    {
+      "name": "brand_tint_bg",
+      "value": "#1400B45F"
+    },
+    {
+      "name": "brand_tint_border",
+      "value": "#3D00B45F"
+    },
+    {
+      "name": "state_connected_border",
+      "value": "#E5E7EC"
+    },
+    {
+      "name": "state_connecting_border",
+      "value": "#F0D9A8"
+    },
+    {
+      "name": "state_connecting_dot",
+      "value": "#C07A00"
+    },
+    {
+      "name": "state_connecting_title",
+      "value": "#9A5F00"
+    },
+    {
+      "name": "state_offline_border",
+      "value": "#E5E7EC"
+    },
+    {
+      "name": "dot_offline",
+      "value": "#B0B4BC"
+    },
+    {
+      "name": "switch_off_bg",
+      "value": "#E1E4E9"
+    },
+    {
+      "name": "switch_thumb",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "danger",
+      "value": "#D93030"
+    },
+    {
+      "name": "input_fill",
+      "value": "#0D000000"
+    },
+    {
+      "name": "dialog_glass_tint",
+      "value": "#B3F7F8FA"
+    },
+    {
+      "name": "material_tint",
+      "value": "#17000000"
+    },
+    {
+      "name": "dialog_surface",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "title_fallback",
+      "value": "#CCF2F3F6"
+    },
+    {
+      "name": "dock_unselected",
+      "value": "#6B6F77"
+    },
+    {
+      "name": "login_bg_0",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "login_bg_1",
+      "value": "#F7F8FA"
+    },
+    {
+      "name": "login_bg_2",
+      "value": "#F2F3F6"
+    },
+    {
+      "name": "login_bg_3",
+      "value": "#F2F3F6"
+    },
+    {
+      "name": "ghost_button_bg",
+      "value": "#0D000000"
+    },
+    {
+      "name": "ghost_button_border",
+      "value": "#24000000"
+    },
+    {
+      "name": "state_grad_connected",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "state_grad_connecting",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "state_grad_offline",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "state_grad_end",
+      "value": "#F5F6F8"
+    },
+    {
+      "name": "switch_border_on",
+      "value": "#E600B45F"
+    },
+    {
+      "name": "switch_border_connecting",
+      "value": "#D9C07A00"
+    },
+    {
+      "name": "switch_border_off",
+      "value": "#26000000"
+    },
+    {
+      "name": "switch_thumb_connecting",
+      "value": "#FFFFFF"
+    }
+  ]
+}

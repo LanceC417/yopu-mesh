@@ -1,13 +1,21 @@
 [package]
 name = "ymesh-core"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 description = "YMesh Rust core: tailscale-rs wrapper for HarmonyOS"
 license = "BSD-3-Clause"
 
 [lib]
-crate-type = ["cdylib", "staticlib", "rlib"]
+name = "ymesh_core"
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
-# TODO(阶段1止损门): 接入 tailscale-rs，版本锁定后在此声明。
-# tailscale = { git = "https://github.com/tailscale/tailscale-rs", rev = "<pin>" }
+# 上游 tailscale-rs 以固定 commit 检出到 .upstream/tailscale-rs，并叠加 rust-core/patches 下的补丁
+# （peers 列表 API 等可回流上游的小改动）。见 scripts/build-rust.sh。
+tailscale = { path = "../.upstream/tailscale-rs" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+libc = "0.2"

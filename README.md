@@ -31,6 +31,7 @@ entry/        ArkTS 入口模块（UI + VPN Extension）
 rust-core/    Rust 核心（tailscale-rs 封装，待接入）
 assets/       图标等品牌资产
 docs/         立项任务卡与设计文档
+website/      官网与可交互界面预览（Vue 3 + Vite）
 ```
 
 ## 许可证

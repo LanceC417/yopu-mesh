@@ -1,0 +1,9 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "yopu-mesh",
+  "version": "0.1.0",
+  "description": "YOPU组网 / YMesh — HarmonyOS native client compatible with Tailscale networks (unofficial)",
+  "license": "BSD-3-Clause",
+  "dependencies": {},
+  "devDependencies": {}
+}

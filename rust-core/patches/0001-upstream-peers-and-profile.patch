@@ -1,0 +1,1889 @@
+diff --git a/crates/control_plane/ts_control/src/client/connect.rs b/crates/control_plane/ts_control/src/client/connect.rs
+index 96e9bf2..95af110 100644
+--- a/crates/control_plane/ts_control/src/client/connect.rs
++++ b/crates/control_plane/ts_control/src/client/connect.rs
+@@ -202,8 +202,7 @@ async fn connect_h1(url: &Url) -> Result<ts_http_util::Http1<EmptyBody>, Connect
+ /// and validates the server's certificate. This is a critical, load-bearing requirement for
+ /// security: if the control server key is MITMed, it's game over. `insecure-keyfetch` is provided
+ /// ONLY for integration testing, where it's not practical to issue valid certs.
+-#[tracing::instrument(skip_all, fields(%control_url), ret, err, level = "trace")]
+-pub async fn fetch_control_key(control_url: &Url) -> Result<MachinePublicKey, ConnectionError> {
++pub fn control_key_url(control_url: &Url) -> Result<Url, ConnectionError> {
+     let mut key_url = control_url.join("/key")?;
+ 
+     #[cfg(not(feature = "insecure-keyfetch"))]
+@@ -217,8 +216,26 @@ pub async fn fetch_control_key(control_url: &Url) -> Result<MachinePublicKey, Co
+         .query_pairs_mut()
+         .extend_pairs([("v", CapabilityVersion::CURRENT.to_string())]);
+ 
++    Ok(key_url)
++}
++
++#[tracing::instrument(skip_all, fields(%control_url), ret, err, level = "trace")]
++pub async fn fetch_control_key(control_url: &Url) -> Result<MachinePublicKey, ConnectionError> {
++    let key_url = control_key_url(control_url)?;
+     let client = connect_h1(&key_url).await?;
+-    let response = client.get(&key_url, None).await?;
++    fetch_control_key_with(&client, &key_url).await
++}
++
++/// Fetch the control server's public key over an existing HTTP/1.1 connection.
++///
++/// Reusing the connection already opened for the TS2021 upgrade avoids an additional
++/// TCP + TLS handshake when establishing the control connection.
++#[tracing::instrument(skip_all, fields(%key_url), ret, err, level = "trace")]
++pub async fn fetch_control_key_with(
++    client: &ts_http_util::Http1<EmptyBody>,
++    key_url: &Url,
++) -> Result<MachinePublicKey, ConnectionError> {
++    let response = client.get(key_url, None).await?;
+     if !response.status().is_success() {
+         let status = response.status();
+         tracing::error!(
+@@ -230,9 +247,7 @@ pub async fn fetch_control_key(control_url: &Url) -> Result<MachinePublicKey, Co
+     }
+ 
+     let control_keys: ControlPublicKeys = serde_json::from_slice(&response.collect_bytes().await?)?;
+-    let control_public_key = control_keys.public_key;
+-
+-    Ok(control_public_key)
++    Ok(control_keys.public_key)
+ }
+ 
+ /// Execute the TS2021 upgrade: make an HTTP upgrade request over `h1_client` and perform a Noise
+diff --git a/crates/control_plane/ts_control/src/client/map_stream.rs b/crates/control_plane/ts_control/src/client/map_stream.rs
+index 2a110a0..8153e65 100644
+--- a/crates/control_plane/ts_control/src/client/map_stream.rs
++++ b/crates/control_plane/ts_control/src/client/map_stream.rs
+@@ -100,11 +100,36 @@ pub struct StateUpdate {
+     pub pop_browser_url: Option<Url>,
+     /// New dial plan sent by control.
+     pub dial_plan: Option<DialPlan>,
++    /// Display-friendly identity of the signed-in user, derived from netmap UserProfiles.
++    pub self_profile: Option<SelfProfile>,
++}
++
++/// Display-friendly identity of the signed-in Tailscale user.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct SelfProfile {
++    /// Tailscale user id.
++    pub id: i64,
++    /// Email address or "email-ish" login name from the identity provider.
++    pub login_name: String,
++    /// Optional IdP display name.
++    pub display_name: Option<String>,
++    /// Optional profile picture URL.
++    pub profile_pic_url: Option<String>,
+ }
+ 
+ /// Read a stream of netmap responses from `reader`, converting them into `StateUpdate`s.
+ pub fn map_stream(reader: impl AsyncRead + Unpin) -> impl Stream<Item = StateUpdate> {
+-    futures_util::stream::unfold(reader, async |mut reader| {
++    map_stream_cached(reader, None)
++}
++
++/// Like [`map_stream`], but when `cache_path` is set, every map response carrying a full
++/// netmap (the `peers` list) is persisted there so the next startup can replay it while the
++/// control connection is still being established.
++pub fn map_stream_cached(
++    reader: impl AsyncRead + Unpin,
++    cache_path: Option<String>,
++) -> impl Stream<Item = StateUpdate> {
++    futures_util::stream::unfold((reader, cache_path, true), async |(mut reader, cache_path, first)| {
+         let msg_len = reader
+             .read_u32_le()
+             .await
+@@ -132,93 +157,128 @@ pub fn map_stream(reader: impl AsyncRead + Unpin) -> impl Stream<Item = StateUpd
+ 
+         tracing::trace!(?msg_len, ?map_response);
+ 
+-        let packetfilter = packet_filter(&map_response);
++        let has_peer_state = map_response.peers.is_some()
++            || map_response.peers_changed.is_some()
++            || map_response.peers_removed.is_some()
++            || map_response.peers_changed_patch.is_some()
++            || !map_response.peer_seen_change.is_empty()
++            || !map_response.online_change.is_empty();
++        if let Some(path) = cache_path.as_deref() {
++            if has_peer_state && (first || map_response.peers.is_some()) {
++                let tmp = format!("{path}.tmp");
++                if std::fs::write(&tmp, buf.as_ref()).is_ok() {
++                    let _ = std::fs::rename(&tmp, path);
++                }
++            }
++        }
++
++        let update = state_update_from_response(map_response);
++        Some((update, (reader, cache_path, false)))
++    })
++}
++
++/// Parse a previously cached full netmap response (raw JSON bytes) into a state update.
++pub fn cached_state_update_from_json(bytes: &[u8]) -> Option<StateUpdate> {
++    let map_response: MapResponse = serde_json::from_slice(bytes).ok()?;
++    Some(state_update_from_response(map_response))
++}
++
++pub fn state_update_from_response(map_response: MapResponse<'_>) -> StateUpdate {
++    let packetfilter = packet_filter(&map_response);
++
++    fn nonempty<T>(x: &Option<Vec<T>>) -> bool {
++        x.as_ref().is_some_and(|x| !x.is_empty())
++    }
+ 
+-        fn nonempty<T>(x: &Option<Vec<T>>) -> bool {
+-            x.as_ref().is_some_and(|x| !x.is_empty())
++    let peer_update = if let Some(full_map) = map_response.peers {
++        Some(PeerUpdate::Full(full_map.iter().map(Into::into).collect()))
++    } else if nonempty(&map_response.peers_removed)
++        || nonempty(&map_response.peers_changed)
++        || !map_response.peer_seen_change.is_empty()
++        || !map_response.online_change.is_empty()
++        || nonempty(&map_response.peers_changed_patch)
++    {
++        let mut updates: BTreeMap<NodeId, crate::NodeUpdate> = BTreeMap::new();
++        for (id, seen) in map_response.peer_seen_change {
++            let status = if seen {
++                // Not online, and no timestamp provided by control, so we have to estimate.
++                NodeStatus::new(Some(false), None)
++            } else {
++                // We don't know whether the node is online or offline from this field.
++                NodeStatus::Unknown
++            };
++            updates
++                .entry(id)
++                .and_modify(|u| u.status = status)
++                .or_insert(crate::NodeUpdate {
++                    id,
++                    status,
++                    ..Default::default()
++                });
+         }
+ 
+-        let peer_update = if let Some(full_map) = map_response.peers {
+-            Some(PeerUpdate::Full(full_map.iter().map(Into::into).collect()))
+-        } else if nonempty(&map_response.peers_removed)
+-            || nonempty(&map_response.peers_changed)
+-            || !map_response.peer_seen_change.is_empty()
+-            || !map_response.online_change.is_empty()
+-            || nonempty(&map_response.peers_changed_patch)
+-        {
+-            let mut updates: BTreeMap<NodeId, crate::NodeUpdate> = BTreeMap::new();
+-            for (id, seen) in map_response.peer_seen_change {
+-                let status = if seen {
+-                    // Not online, and no timestamp provided by control, so we have to estimate.
+-                    NodeStatus::new(Some(false), None)
+-                } else {
+-                    // We don't know whether the node is online or offline from this field.
+-                    NodeStatus::Unknown
+-                };
+-                updates
+-                    .entry(id)
+-                    .and_modify(|u| u.status = status)
+-                    .or_insert(crate::NodeUpdate {
+-                        id,
+-                        status,
+-                        ..Default::default()
+-                    });
+-            }
++        for (id, online) in map_response.online_change {
++            let status = NodeStatus::new(Some(online), None);
++            updates
++                .entry(id)
++                .and_modify(|u| u.status = status)
++                .or_insert(crate::NodeUpdate {
++                    id,
++                    status,
++                    ..Default::default()
++                });
++        }
+ 
+-            for (id, online) in map_response.online_change {
+-                let status = NodeStatus::new(Some(online), None);
+-                updates
+-                    .entry(id)
+-                    .and_modify(|u| u.status = status)
+-                    .or_insert(crate::NodeUpdate {
+-                        id,
+-                        status,
+-                        ..Default::default()
+-                    });
+-            }
++        let mut patches = map_response
++            .peers_changed_patch
++            .unwrap_or_default()
++            .iter()
++            .map(|x| (x.node_id, crate::NodeUpdate::from(x)))
++            .collect();
++        updates.append(&mut patches);
+ 
+-            let mut patches = map_response
+-                .peers_changed_patch
++        Some(PeerUpdate::Delta {
++            patch: updates.values().cloned().collect(),
++            remove: map_response.peers_removed.unwrap_or_default(),
++            upsert: map_response
++                .peers_changed
+                 .unwrap_or_default()
+                 .iter()
+-                .map(|x| (x.node_id, crate::NodeUpdate::from(x)))
+-                .collect();
+-            updates.append(&mut patches);
+-
+-            Some(PeerUpdate::Delta {
+-                patch: updates.values().cloned().collect(),
+-                remove: map_response.peers_removed.unwrap_or_default(),
+-                upsert: map_response
+-                    .peers_changed
+-                    .unwrap_or_default()
+-                    .iter()
+-                    .map(Into::into)
+-                    .collect(),
+-            })
+-        } else {
+-            None
+-        };
+-
+-        Some((
+-            StateUpdate {
+-                peer_update,
+-                node: map_response.node.as_ref().map(Into::into),
+-                derp: map_response
+-                    .derp_map
+-                    .as_ref()
+-                    .map(|x| crate::convert_derp_map(x).collect()),
+-                ping: map_response.ping_request,
+-                packetfilter,
+-                pop_browser_url: map_response.pop_browser_url.and_then(|u| {
+-                    u.parse()
+-                        .inspect_err(|e| tracing::error!(error = %e, "invalid pop browser url"))
+-                        .ok()
+-                }),
+-                dial_plan: map_response.control_dial_plan.map(Into::into),
+-            },
+-            reader,
+-        ))
+-    })
++                .map(Into::into)
++                .collect(),
++        })
++    } else {
++        None
++    };
++
++    StateUpdate {
++        peer_update,
++        node: map_response.node.as_ref().map(Into::into),
++        derp: map_response
++            .derp_map
++            .as_ref()
++            .map(|x| crate::convert_derp_map(x).collect()),
++        ping: map_response.ping_request,
++        packetfilter,
++        pop_browser_url: map_response.pop_browser_url.and_then(|u| {
++            u.parse()
++                .inspect_err(|e| tracing::error!(error = %e, "invalid pop browser url"))
++                .ok()
++        }),
++        dial_plan: map_response.control_dial_plan.map(Into::into),
++        self_profile: map_response.node.as_ref().and_then(|node| {
++            map_response
++                .user_profiles
++                .iter()
++                .find(|profile| profile.id == node.user)
++                .map(|profile| SelfProfile {
++                    id: profile.id,
++                    login_name: profile.login_name.to_string(),
++                    display_name: profile.display_name.map(|name| name.to_string()),
++                    profile_pic_url: profile.profile_pic_url.as_ref().map(|url| url.to_string()),
++                })
++        }),
++    }
+ }
+ 
+ fn packet_filter(map_response: &MapResponse<'_>) -> Option<FilterUpdate> {
+diff --git a/crates/control_plane/ts_control/src/client/mod.rs b/crates/control_plane/ts_control/src/client/mod.rs
+index ca1d5e9..b048388 100644
+--- a/crates/control_plane/ts_control/src/client/mod.rs
++++ b/crates/control_plane/ts_control/src/client/mod.rs
+@@ -13,9 +13,13 @@ mod prefixed_reader;
+ mod register;
+ 
+ pub use connect::{
+-    CONTROL_PROTOCOL_VERSION, connect, fetch_control_key, read_challenge_packet, upgrade_ts2021,
++    CONTROL_PROTOCOL_VERSION, connect, control_key_url, fetch_control_key, fetch_control_key_with,
++    read_challenge_packet, upgrade_ts2021,
++};
++pub use map_stream::{
++    FilterUpdate, PeerUpdate, SelfProfile, StateUpdate, cached_state_update_from_json, map_stream,
++    map_stream_cached, send_map_request, state_update_from_response,
+ };
+-pub use map_stream::{FilterUpdate, PeerUpdate, StateUpdate, map_stream, send_map_request};
+ pub use ping::handle_ping;
+ pub use register::{RegistrationError, register};
+ 
+diff --git a/crates/control_plane/ts_control/src/config.rs b/crates/control_plane/ts_control/src/config.rs
+index b70c98f..aec1dc5 100644
+--- a/crates/control_plane/ts_control/src/config.rs
++++ b/crates/control_plane/ts_control/src/config.rs
+@@ -28,6 +28,16 @@ pub struct Config {
+     ///
+     /// Ephemeral nodes are deleted by control after a short period of inactivity.
+     pub ephemeral: bool,
++
++    /// Optional path where the last full netmap response is cached so a restarting client can
++    /// bootstrap its data plane before the control connection is ready.
++    #[serde(default)]
++    pub netmap_cache_path: Option<String>,
++
++    /// When true, the control connection is established at startup but registration is deferred
++    /// until the runtime receives an explicit `start_registration` request.
++    #[serde(default)]
++    pub defer_registration: bool,
+ }
+ 
+ impl Config {
+@@ -64,6 +74,8 @@ impl Default for Config {
+             client_name: None,
+             tags: Default::default(),
+             ephemeral: false,
++            netmap_cache_path: None,
++            defer_registration: false,
+         }
+     }
+ }
+diff --git a/crates/control_plane/ts_control/src/control_dialer.rs b/crates/control_plane/ts_control/src/control_dialer.rs
+index 13a2b44..d50e407 100644
+--- a/crates/control_plane/ts_control/src/control_dialer.rs
++++ b/crates/control_plane/ts_control/src/control_dialer.rs
+@@ -246,7 +246,8 @@ where
+             return Err(Error::InvalidUrl(url.clone()));
+         }
+     };
+-    let control_public_key = crate::client::fetch_control_key(url).await?;
++    let key_url = crate::client::control_key_url(url)?;
++    let control_public_key = crate::client::fetch_control_key_with(&h1_client, &key_url).await?;
+ 
+     let (handshake, init_msg) = ts_control_noise::Handshake::initialize(
+         &crate::client::CONTROL_PROTOCOL_VERSION,
+diff --git a/crates/control_plane/ts_control/src/lib.rs b/crates/control_plane/ts_control/src/lib.rs
+index cd4f5e6..ddae67a 100644
+--- a/crates/control_plane/ts_control/src/lib.rs
++++ b/crates/control_plane/ts_control/src/lib.rs
+@@ -21,7 +21,7 @@ mod node;
+ 
+ use std::fmt;
+ 
+-pub use client::{FilterUpdate, PeerUpdate, RegistrationError, StateUpdate, connect, register};
++pub use client::{FilterUpdate, PeerUpdate, RegistrationError, SelfProfile, StateUpdate, connect, register};
+ #[doc(inline)]
+ pub use config::{Config, DEFAULT_CONTROL_SERVER};
+ pub use control_dialer::{ControlDialer, TcpDialer, complete_connection};
+diff --git a/crates/net/protocol/ts_tunnel/src/handshake.rs b/crates/net/protocol/ts_tunnel/src/handshake.rs
+index 52ae789..5f687a6 100644
+--- a/crates/net/protocol/ts_tunnel/src/handshake.rs
++++ b/crates/net/protocol/ts_tunnel/src/handshake.rs
+@@ -81,7 +81,7 @@ struct SentHandshake {
+     deadline: Instant,
+ }
+ 
+-pub(crate) const HANDSHAKE_RETRY_TIMEOUT: Duration = Duration::from_secs(5);
++pub(crate) const HANDSHAKE_RETRY_TIMEOUT: Duration = Duration::from_millis(500);
+ pub(crate) const HANDSHAKE_FAILURE_TIMEOUT: Duration = Duration::from_secs(90);
+ 
+ /// The state machine portion of a handshake.
+@@ -252,7 +252,7 @@ impl Handshake {
+         let mut pkt = PacketMut::from(pkt.as_bytes());
+         let mac1 = self.cookie_sender.write_macs(pkt.as_mut());
+ 
+-        let tr = TimeRange::new_around(now + HANDSHAKE_RETRY_TIMEOUT, Duration::from_millis(500));
++        let tr = TimeRange::new_around(now + HANDSHAKE_RETRY_TIMEOUT, Duration::from_millis(150));
+         let timeout = endpoint.scheduler.add(tr, Event::HandshakeTimeout(peer.id));
+ 
+         self.state = State::Initiated(SentHandshake {
+diff --git a/crates/net/underlay/ts_derp/src/dial.rs b/crates/net/underlay/ts_derp/src/dial.rs
+index 94ff2f8..8969648 100644
+--- a/crates/net/underlay/ts_derp/src/dial.rs
++++ b/crates/net/underlay/ts_derp/src/dial.rs
+@@ -99,6 +99,7 @@ pub async fn dial_region_tls<'c>(
+ pub async fn dial_region_tcp<'c>(
+     servers: impl IntoIterator<Item = &'c ServerConnInfo>,
+ ) -> Option<(TcpStream, &'c ServerConnInfo)> {
++    let mut eligible: Vec<&'c ServerConnInfo> = Vec::new();
+     for server in servers {
+         if server.stun_only {
+             tracing::trace!(%server.hostname, "server is stun only, skip");
+@@ -117,23 +118,41 @@ pub async fn dial_region_tcp<'c>(
+             continue;
+         }
+ 
+-        // InsecureForTests is allowed through -- TLS verification is skipped in dial_region_tls.
++        eligible.push(server);
++    }
++
++    if eligible.is_empty() {
++        return None;
++    }
++
++    // Race every eligible server concurrently and use whichever connects first, so a slow or
++    // unreachable server in the region cannot delay establishing the DERP connection.
++    let mut js: JoinSet<(usize, Result<Option<TcpStream>, Error>)> = JoinSet::new();
++    for (index, server) in eligible.iter().enumerate() {
++        let server = (*server).clone();
++        js.spawn(async move { (index, dial_server(&server).await) });
++    }
++
++    while let Some(task) = js.join_next().await {
++        let Ok((index, result)) = task else {
++            continue;
++        };
+ 
+-        match dial_server(server).await {
++        match result {
+             Ok(Some(conn)) => {
++                let server = eligible[index];
+                 tracing::trace!(
+                     remote_addr = %conn.peer_addr().unwrap_or((core::net::Ipv4Addr::UNSPECIFIED, 0).into()),
+                     %server.hostname,
+                     "derp tcp dial ok",
+                 );
++                js.abort_all();
+                 return Some((conn, server));
+             }
+-            Ok(None) => {
+-                continue;
+-            }
++            Ok(None) => {}
+             Err(e) => {
+-                tracing::error!(error = %e, %server.hostname, "failed tcp dialing server");
+-                continue;
++                let hostname = &eligible[index].hostname;
++                tracing::error!(error = %e, %hostname, "failed tcp dialing server");
+             }
+         }
+     }
+diff --git a/crates/net/underlay/ts_netmon/Cargo.toml b/crates/net/underlay/ts_netmon/Cargo.toml
+index 874be8a..1f014b5 100644
+--- a/crates/net/underlay/ts_netmon/Cargo.toml
++++ b/crates/net/underlay/ts_netmon/Cargo.toml
+@@ -44,6 +44,9 @@ windows = { version = "0.101", features = [
+ [target.'cfg(target_os = "linux")'.dependencies]
+ rtnetlink = "0.24"
+ 
++[target.'cfg(target_env = "ohos")'.dependencies]
++libc = "0.2"
++
+ [target.'cfg(target_os = "macos")'.dependencies]
+ bitflags = "2.13"
+ libc = "0.2"
+diff --git a/crates/net/underlay/ts_netmon/src/lib.rs b/crates/net/underlay/ts_netmon/src/lib.rs
+index a249c99..39b1184 100644
+--- a/crates/net/underlay/ts_netmon/src/lib.rs
++++ b/crates/net/underlay/ts_netmon/src/lib.rs
+@@ -14,6 +14,69 @@ pub mod windows;
+ 
+ pub use family::{Family, FamilyOrBoth};
+ pub use id::{InterfaceId, MonType};
++
++/// Enumerate the local interface addresses of this device via `getifaddrs`.
++///
++/// Used on platforms (HarmonyOS) where the full netlink/route-socket monitor is unavailable:
++/// the runtime still advertises these local endpoints so peers on the same network can reach us
++/// directly instead of waiting for relayed coordination.
++#[cfg(target_env = "ohos")]
++pub fn local_interface_addrs() -> Vec<ipnet::IpNet> {
++    use std::net::{Ipv4Addr, Ipv6Addr};
++
++    let mut out = Vec::new();
++    unsafe {
++        let mut head: *mut libc::ifaddrs = core::ptr::null_mut();
++        if libc::getifaddrs(&mut head) != 0 {
++            return out;
++        }
++        let mut cur = head;
++        while !cur.is_null() {
++            let ifa = &*cur;
++            cur = ifa.ifa_next;
++            if ifa.ifa_addr.is_null() {
++                continue;
++            }
++            if (ifa.ifa_flags & (libc::IFF_UP as libc::c_uint)) == 0 {
++                continue;
++            }
++            let family = (*ifa.ifa_addr).sa_family as i32;
++            let prefix = if ifa.ifa_netmask.is_null() {
++                None
++            } else {
++                let mf = (*ifa.ifa_netmask).sa_family as i32;
++                if mf == libc::AF_INET as i32 {
++                    let mask = u32::from_be(
++                        (*(ifa.ifa_netmask as *const libc::sockaddr_in)).sin_addr.s_addr,
++                    );
++                    Some(mask.leading_ones() as u8)
++                } else if mf == libc::AF_INET6 as i32 {
++                    let mask = u128::from_be_bytes(
++                        (*(ifa.ifa_netmask as *const libc::sockaddr_in6)).sin6_addr.s6_addr,
++                    );
++                    Some(mask.leading_ones() as u8)
++                } else {
++                    None
++                }
++            };
++            if family == libc::AF_INET as i32 {
++                let sin = *(ifa.ifa_addr as *const libc::sockaddr_in);
++                let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
++                if let Ok(net) = ipnet::IpNet::new(ip.into(), prefix.unwrap_or(24).min(32)) {
++                    out.push(net);
++                }
++            } else if family == libc::AF_INET6 as i32 {
++                let sin6 = *(ifa.ifa_addr as *const libc::sockaddr_in6);
++                let ip = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
++                if let Ok(net) = ipnet::IpNet::new(ip.into(), prefix.unwrap_or(64).min(128)) {
++                    out.push(net);
++                }
++            }
++        }
++        libc::freeifaddrs(head);
++    }
++    out
++}
+ #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+ pub use netmon::PlatformMon;
+ pub use netmon::{BoxStream, Netmon, platform_mon};
+diff --git a/crates/ts_runtime/src/control_runner.rs b/crates/ts_runtime/src/control_runner.rs
+index 0800879..4444fa7 100644
+--- a/crates/ts_runtime/src/control_runner.rs
++++ b/crates/ts_runtime/src/control_runner.rs
+@@ -11,7 +11,7 @@ use kameo::{
+ };
+ use ts_control::{
+     ControlDialer, DialPlan, Endpoint, Error as ControlError, Node, RegistrationError, StateUpdate,
+-    client::{HttpConn, handle_ping, map_stream, send_map_request},
++    client::{HttpConn, handle_ping, map_stream_cached, send_map_request},
+ };
+ 
+ use crate::{
+@@ -22,6 +22,7 @@ use crate::{
+     kv,
+ };
+ 
++
+ /// Actor responsible for maintaining the connection to control.
+ ///
+ /// This actor is responsible for proxying the map response stream onto the message bus.
+@@ -32,7 +33,15 @@ pub struct ControlRunner {
+     endpoints: Vec<Endpoint>,
+ 
+     self_node: Option<Node>,
++    self_profile: Option<ts_control::SelfProfile>,
+     pending_node_requests: Vec<PendingNodeRequest>,
++
++    /// Control connection kept idle while registration is deferred (warm-up mode).
++    pending_conn: Option<HttpConn>,
++    /// Whether the registration task has been spawned.
++    registration_started: bool,
++    /// Handle used to abort the attached netmap stream when going offline.
++    map_stream: Option<tokio::task::AbortHandle>,
+ }
+ 
+ /// The response to [`AuthUrl`]: what the state of control server auth is.
+@@ -104,6 +113,135 @@ struct AuthRequired(url::Url);
+ 
+ struct RegisterResult(Result<HttpConn, RegistrationError>);
+ 
++
++/// Close the control connection: abort the netmap stream and drop the HTTP/2 client so the
++/// control server marks this node offline, while keeping the actor (and runtime) alive.
++pub struct GoOffline;
++
++impl kameo::message::Message<GoOffline> for ControlRunner {
++    type Reply = ();
++
++    async fn handle(&mut self, _: GoOffline, _ctx: &mut Context<Self, Self::Reply>) {
++        if let Some(handle) = self.map_stream.take() {
++            handle.abort();
++        }
++        self.state = RegState::NotRegistered {
++            pending_auth_requests: Default::default(),
++        };
++        self.pending_conn = None;
++        self.registration_started = false;
++    }
++}
++
++/// Re-open the control connection and register again after [`GoOffline`].
++pub struct GoOnline;
++
++impl kameo::message::Message<GoOnline> for ControlRunner {
++    type Reply = ();
++
++    async fn handle(&mut self, _: GoOnline, ctx: &mut Context<Self, Self::Reply>) {
++        if self.registration_started {
++            return;
++        }
++        let mut last_err = String::new();
++        for attempt in 0..4 {
++            let mut dialer = ControlDialer::default();
++            match dialer
++                .full_connect_next(&self.params.config.server_url, &self.params.env.keys.machine_keys)
++                .await
++            {
++                Ok(conn) => {
++                    let _ = attempt;
++                    self.registration_started = true;
++                    spawn_register_task(&ctx.actor_ref(), conn, self.params.clone()).await;
++                    return;
++                }
++                Err(err) => {
++                    last_err = format!("{err:?}");
++                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
++                }
++            }
++        }
++        tracing::error!(error = %last_err, "failed to redial control server");
++    }
++}
++
++/// Start registering with the control server when the runtime was created with deferred
++/// registration.
++pub struct StartRegistration;
++
++impl kameo::message::Message<StartRegistration> for ControlRunner {
++    type Reply = ();
++
++    async fn handle(&mut self, _: StartRegistration, ctx: &mut Context<Self, Self::Reply>) {
++        if self.registration_started {
++            return;
++        }
++        let Some(conn) = self.pending_conn.take() else {
++            return;
++        };
++        self.registration_started = true;
++        spawn_register_task(&ctx.actor_ref(), conn, self.params.clone()).await;
++    }
++}
++
++async fn spawn_register_task(slf: &ActorRef<ControlRunner>, client: HttpConn, params: Params) {
++    Task::supervise_with(slf, {
++        let aref = slf.downgrade();
++        let client = client.clone();
++        let params = params.clone();
++
++        move || {
++            let aref = aref.clone();
++            let client = client.clone();
++            let params = params.clone();
++
++            async move {
++                let mut followup = None;
++
++                loop {
++                    let result = ts_control::register(
++                        &params.config,
++                        &params.config.server_url,
++                        params.auth_key.as_deref(),
++                        followup,
++                        &params.env.keys,
++                        &client,
++                    )
++                    .await;
++
++                    if let Err(RegistrationError::MachineNotAuthorized(Some(u))) = result {
++                        tracing::warn!(auth_url = %u, "machine not authorized");
++                        followup = Some(u.clone());
++
++                        let Some(aref) = aref.upgrade() else {
++                            // if the control runner is dead, we should die shortly, no reason
++                            // to keep running.
++                            return;
++                        };
++
++                        if let Err(e) = aref.tell(AuthRequired(u)).await {
++                            tracing::error!(error = %e, "failed to tell control runner required auth");
++                        }
++
++                        continue;
++                    }
++
++                    let Some(aref) = aref.upgrade() else {
++                        return;
++                    };
++                    drop(aref.tell(RegisterResult(result.map(|_| client))).await);
++
++                    break;
++                }
++            }
++        }
++    })
++    .restart_policy(RestartPolicy::Transient)
++    .spawn()
++    .await;
++}
++
+ impl kameo::Actor for ControlRunner {
+     type Args = Params;
+     type Error = ControlRunnerError;
+@@ -120,60 +258,10 @@ impl kameo::Actor for ControlRunner {
+             )
+             .await?;
+ 
+-        Task::supervise_with(&slf, {
+-            let aref = slf.downgrade();
+-            let client = client.clone();
+-            let params = params.clone();
+-
+-            move || {
+-                let aref = aref.clone();
+-                let client = client.clone();
+-                let params = params.clone();
+-
+-                async move {
+-                    let mut followup = None;
+-
+-                    loop {
+-                        let result = ts_control::register(
+-                            &params.config,
+-                            &params.config.server_url,
+-                            params.auth_key.as_deref(),
+-                            followup,
+-                            &params.env.keys,
+-                            &client,
+-                        )
+-                        .await;
+-
+-                        if let Err(RegistrationError::MachineNotAuthorized(Some(u))) = result {
+-                            tracing::warn!(auth_url = %u, "machine not authorized");
+-                            followup = Some(u.clone());
+-
+-                            let Some(aref) = aref.upgrade() else {
+-                                // if the control runner is dead, we should die shortly, no reason
+-                                // to keep running.
+-                                return;
+-                            };
+-
+-                            if let Err(e) = aref.tell(AuthRequired(u)).await {
+-                                tracing::error!(error = %e, "failed to tell control runner required auth");
+-                            }
+-
+-                            continue;
+-                        }
+-
+-                        let Some(aref) = aref.upgrade() else {
+-                            return;
+-                        };
+-                        drop(aref.tell(RegisterResult(result.map(|_| client))).await);
+-
+-                        break;
+-                    }
+-                }
+-            }
+-        })
+-        .restart_policy(RestartPolicy::Transient)
+-        .spawn()
+-        .await;
++        let defer_registration = params.config.defer_registration;
++        if !defer_registration {
++            spawn_register_task(&slf, client.clone(), params.clone()).await;
++        }
+ 
+         params.env.subscribe::<direct::NewEndpoints>(&slf).await?;
+         params
+@@ -193,7 +281,11 @@ impl kameo::Actor for ControlRunner {
+             params,
+             endpoints: Default::default(),
+             self_node: None,
++            self_profile: None,
+             pending_node_requests: Default::default(),
++            pending_conn: if defer_registration { Some(client) } else { None },
++            registration_started: !defer_registration,
++            map_stream: None,
+         })
+     }
+ }
+@@ -257,6 +349,58 @@ impl ControlRunner {
+         deleg
+     }
+ 
++    /// Fetch the display-friendly identity of the signed-in user.
++    #[message(ctx)]
++    pub fn self_profile(
++        &mut self,
++        ctx: &mut Context<Self, DelegatedReply<Option<ts_control::SelfProfile>>>,
++    ) -> DelegatedReply<Option<ts_control::SelfProfile>> {
++        if let Some(profile) = &self.self_profile {
++            return ctx.reply(Some(profile.clone()));
++        }
++
++        let (deleg, replier) = ctx.reply_sender();
++        if let Some(replier) = replier {
++            self.pending_node_requests
++                .push(PendingNodeRequest::SelfProfile(replier));
++        }
++
++        deleg
++    }
++
++    /// Actively request a fresh netmap to pick up admin-side changes (e.g. device rename).
++    #[message(ctx)]
++    pub async fn refresh_netmap(
++        &mut self,
++        ctx: &mut Context<Self, DelegatedReply<Option<Node>>>,
++    ) -> DelegatedReply<Option<Node>> {
++        let RegState::Registered(conn) = &self.state else {
++            return ctx.reply(None);
++        };
++        let conn = conn.clone();
++        let url = self.params.config.server_url.join("machine/map").unwrap();
++        let res = self
++            .with_map_request(false, async |req| send_map_request(req, &url, &conn).await)
++            .await;
++        let updated = match res {
++            Ok(reader) => {
++                let mut stream = Box::pin(map_stream_cached(
++                    reader,
++                    self.params.config.netmap_cache_path.clone(),
++                ));
++                match stream.next().await {
++                    Some(update) => update.node,
++                    None => None,
++                }
++            }
++            Err(_) => None,
++        };
++        if let Some(node) = &updated {
++            self.self_node = Some(node.clone());
++        }
++        ctx.reply(updated)
++    }
++
+     /// Wait for a report of whether interactive auth is needed, and if so, what the URL is.
+     #[message(ctx)]
+     pub fn auth_url(
+@@ -411,9 +555,14 @@ impl Message<RegisterResult> for ControlRunner {
+             .await
+             .unwrap();
+ 
+-        let stream = map_stream(reader).map(Arc::new);
++        let stream = map_stream_cached(
++            reader,
++            self.params.config.netmap_cache_path.clone(),
++        )
++        .map(Arc::new);
+ 
+-        ctx.actor_ref().attach_stream(stream.boxed(), (), ());
++        let handle = ctx.actor_ref().attach_stream(stream.boxed(), (), ());
++        self.map_stream = Some(handle.abort_handle());
+     }
+ }
+ 
+@@ -421,6 +570,7 @@ enum PendingNodeRequest {
+     Ipv4(ReplySender<Option<Ipv4Addr>>),
+     Ipv6(ReplySender<Option<Ipv6Addr>>),
+     SelfNode(ReplySender<Option<Node>>),
++    SelfProfile(ReplySender<Option<ts_control::SelfProfile>>),
+ }
+ 
+ impl Message<StreamMessage<Arc<StateUpdate>, (), ()>> for ControlRunner {
+@@ -471,6 +621,10 @@ impl Message<StreamMessage<Arc<StateUpdate>, (), ()>> for ControlRunner {
+             self.self_node = Some(node.clone());
+         }
+ 
++        if let Some(profile) = msg.self_profile.as_ref() {
++            self.self_profile = Some(profile.clone());
++        }
++
+         if let Some(derp_map) = &msg.derp {
+             let mut txn = self.params.env.kv_store().begin_transaction(KV_OWNER);
+             txn.DerpMap.clear();
+@@ -496,6 +650,9 @@ impl Message<StreamMessage<Arc<StateUpdate>, (), ()>> for ControlRunner {
+                     PendingNodeRequest::SelfNode(sender) => {
+                         sender.send(Some(node.clone()));
+                     }
++                    PendingNodeRequest::SelfProfile(sender) => {
++                        sender.send(self.self_profile.clone());
++                    }
+                 }
+             }
+         }
+@@ -573,4 +730,25 @@ impl DialerActor {
+     fn update_dial_plan(&mut self, dial_plan: DialPlan) -> bool {
+         self.dialer.update_dial_plan(&dial_plan)
+     }
++
++}
++
++/// Replay the netmap cached by the previous session so the data plane can start routing
++/// immediately, before the control connection has finished its handshake.
++pub(crate) async fn replay_cached_netmap(path: &str, env: &Env) {
++    let Ok(bytes) = std::fs::read(path) else {
++        return;
++    };
++    let Some(update) = ts_control::client::cached_state_update_from_json(&bytes) else {
++        return;
++    };
++    if let Some(derp_map) = &update.derp {
++        let mut txn = env.kv_store().begin_transaction(KV_OWNER);
++        txn.DerpMap.clear();
++        for (id, region) in derp_map {
++            txn.DerpMap.insert(*id, region.clone());
++        }
++        let _ = txn.commit();
++    }
++    let _ = env.publish(Arc::new(update)).await;
+ }
+diff --git a/crates/ts_runtime/src/direct.rs b/crates/ts_runtime/src/direct.rs
+index 6620efa..dbf5c23 100644
+--- a/crates/ts_runtime/src/direct.rs
++++ b/crates/ts_runtime/src/direct.rs
+@@ -92,6 +92,69 @@ impl DirectActor {
+             self.sock6.as_deref()
+         }
+     }
++
++    /// Record a local interface address as one of our reachable UDP endpoints.
++    fn ingest_local_addr(&mut self, addr: ipnet::IpNet) {
++        let ip = addr.addr();
++
++        let invalid = match ip {
++            IpAddr::V4(v4) => {
++                v4.is_broadcast()
++                    || v4.is_loopback()
++                    || v4.is_unspecified()
++                    || v4.is_documentation()
++                    || v4.is_multicast()
++            }
++            IpAddr::V6(v6) => v6.is_multicast() || v6.is_unspecified() || v6.is_loopback(),
++        };
++
++        if invalid {
++            return;
++        }
++
++        if is_tailscale(&ip) {
++            return;
++        }
++
++        let Some(port) = self
++            .sock(ip.is_ipv4())
++            .map(|x| x.local_addr().unwrap().port())
++        else {
++            return;
++        };
++
++        let sockaddr = SocketAddr::new(ip, port);
++
++        let ty = match ip {
++            IpAddr::V4(x) => {
++                if x.is_link_local() || x.is_private() {
++                    EndpointType::Local
++                } else {
++                    EndpointType::Unknown
++                }
++            }
++            IpAddr::V6(x) => {
++                if x.is_unique_local() || x.is_unicast_link_local() {
++                    EndpointType::Local
++                } else {
++                    EndpointType::Unknown
++                }
++            }
++        };
++
++        let ep = Endpoint {
++            ty,
++            endpoint: sockaddr,
++        };
++
++        if ep.endpoint.is_ipv4() {
++            self.addrs_v4.push(ep);
++        } else if self.sock6.is_some() {
++            self.addrs_v6.push(ep);
++        }
++
++        self.reachable.insert(addr, ());
++    }
+ }
+ 
+ impl kameo::Actor for DirectActor {
+@@ -125,7 +188,7 @@ impl kameo::Actor for DirectActor {
+ 
+         env.register(None, &slf).await?;
+ 
+-        Ok(Self {
++        let mut actor = Self {
+             transport_id: id,
+             sock4,
+             sock6,
+@@ -135,7 +198,19 @@ impl kameo::Actor for DirectActor {
+             addrs_v6: vec![],
+             reachable: Default::default(),
+             tx,
+-        })
++        };
++
++        // HarmonyOS has no route-socket netmon, so enumerate local interface addresses once at
++        // startup to advertise LAN endpoints in addition to the STUN-discovered one.
++        #[cfg(target_env = "ohos")]
++        {
++            for addr in ts_netmon::local_interface_addrs() {
++                actor.ingest_local_addr(addr);
++            }
++            let _ = actor.publish_endpoints().await;
++        }
++
++        Ok(actor)
+     }
+ }
+ 
+@@ -237,71 +312,7 @@ impl Message<Arc<netmon::State>> for DirectActor {
+         self.reachable.clear();
+ 
+         for (_id, addr) in msg.up_addrs() {
+-            let ip = addr.addr();
+-
+-            let invalid = match ip {
+-                IpAddr::V4(v4) => {
+-                    v4.is_broadcast()
+-                        || v4.is_loopback()
+-                        || v4.is_unspecified()
+-                        || v4.is_documentation()
+-                        || v4.is_multicast()
+-                }
+-                IpAddr::V6(v6) => v6.is_multicast() || v6.is_unspecified() || v6.is_loopback(),
+-            };
+-
+-            if invalid {
+-                continue;
+-            }
+-
+-            // NOTE(npry): this might be overly defensive -- while it probably makes sense to avoid
+-            // nesting our traffic through a VPN tun device if possible, this does cut off a
+-            // potential connectivity path, and we don't actually know for sure that it's tailscale.
+-            // Notionally, it's better to connect through another tailnet (via tailscaled) or a
+-            // 3rd-party VPN than not at all, but it may also make debugging horrible and this is
+-            // likely an edge case, so skip for the time being.
+-            if is_tailscale(&ip) {
+-                continue;
+-            }
+-
+-            let Some(port) = self
+-                .sock(ip.is_ipv4())
+-                .map(|x| x.local_addr().unwrap().port())
+-            else {
+-                continue;
+-            };
+-
+-            let sockaddr = SocketAddr::new(ip, port);
+-
+-            let ty = match ip {
+-                IpAddr::V4(x) => {
+-                    if x.is_link_local() || x.is_private() {
+-                        EndpointType::Local
+-                    } else {
+-                        EndpointType::Unknown
+-                    }
+-                }
+-                IpAddr::V6(x) => {
+-                    if x.is_unique_local() || x.is_unicast_link_local() {
+-                        EndpointType::Local
+-                    } else {
+-                        EndpointType::Unknown
+-                    }
+-                }
+-            };
+-
+-            let ep = Endpoint {
+-                ty,
+-                endpoint: sockaddr,
+-            };
+-
+-            if ep.endpoint.is_ipv4() {
+-                self.addrs_v4.push(ep);
+-            } else if self.sock6.is_some() {
+-                self.addrs_v6.push(ep);
+-            }
+-
+-            self.reachable.insert(addr, ());
++            self.ingest_local_addr(addr);
+         }
+ 
+         self.publish_endpoints().await.unwrap()
+diff --git a/crates/ts_runtime/src/lib.rs b/crates/ts_runtime/src/lib.rs
+index a70400a..098b722 100644
+--- a/crates/ts_runtime/src/lib.rs
++++ b/crates/ts_runtime/src/lib.rs
+@@ -40,11 +40,28 @@ pub use kameo::actor::{ActorRef, Spawn};
+ pub use registry::Registry;
+ pub use task::{ErasedTask, Task};
+ 
++/// Raw IP bridge used when the runtime is driven by an external TUN device.
++#[derive(Clone)]
++pub struct TunBridge {
++    /// IP packets read from the TUN device, to be sent into the tailnet.
++    pub packets_in: Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>>>,
++    /// IP packets received from the tailnet, to be written to the TUN device.
++    pub packets_out: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
++}
++
++impl core::fmt::Debug for TunBridge {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++        f.debug_struct("TunBridge").finish_non_exhaustive()
++    }
++}
++
+ /// The runtime for a tailscale device.
+ pub struct Runtime {
+     env: Env,
++    channel: Option<netstack::netcore::Channel>,
+ }
+ 
++
+ /// Configuration for starting a [`Runtime`].
+ #[derive(Debug, Clone)]
+ pub struct Config {
+@@ -54,6 +71,23 @@ pub struct Config {
+     pub auth_key: Option<String>,
+     /// The keys to use.
+     pub keys: ts_keys::NodeState,
++    /// Optional raw TUN bridge; when set, the built-in smoltcp netstack is replaced by raw IP packets.
++    pub tun_bridge: Option<TunBridge>,
++}
++
++/// Message to fetch the userspace netstack channel when available (normal mode).
++pub struct GetChannelOpt;
++
++impl kameo::message::Message<GetChannelOpt> for Runtime {
++    type Reply = (Option<netstack::netcore::Channel>,);
++
++    async fn handle(
++        &mut self,
++        _: GetChannelOpt,
++        _ctx: &mut Context<Self, Self::Reply>,
++    ) -> Self::Reply {
++        (self.channel.clone(),)
++    }
+ }
+ 
+ impl kameo::Actor for Runtime {
+@@ -61,7 +95,14 @@ impl kameo::Actor for Runtime {
+     type Args = Config;
+ 
+     async fn on_start(config: Config, slf: ActorRef<Self>) -> Result<Self, Self::Error> {
+-        let env = Env::new(config.keys);
++        let Config {
++            control_config,
++            auth_key,
++            keys,
++            tun_bridge,
++        } = config;
++        let netmap_cache_path = control_config.netmap_cache_path.clone();
++        let env = Env::new(keys);
+ 
+         env.bus.link(&slf).await;
+         env.scheduler.link(&slf).await;
+@@ -112,22 +153,66 @@ impl kameo::Actor for Runtime {
+ 
+         PeerTracker::supervise(&slf, env.clone()).spawn().await;
+ 
+-        NetstackActor::supervise(
+-            &slf,
+-            (
+-                env.clone(),
+-                netstack::netcore::Config {
+-                    tcp_buffer_size: 64 * 1024,
+-                    command_channel_capacity: Some(128),
+-                    ..Default::default()
+-                },
+-                netstack_id,
+-                netstack_up,
+-                Arc::new(Mutex::new(netstack_down)),
+-            ),
+-        )
+-        .spawn()
+-        .await;
++        // Replay the cached netmap as early as possible so routes and DERP transports are ready
++        // while the control connection is still dialing.
++        if let Some(path) = netmap_cache_path.as_deref() {
++            control_runner::replay_cached_netmap(path, &env).await;
++        }
++
++        let has_tun = tun_bridge.is_some();
++        let mut channel: Option<netstack::netcore::Channel> = None;
++        if let Some(tun) = tun_bridge {
++            let packets_in = tun.packets_in.clone();
++            let packets_out = tun.packets_out.clone();
++            let up = netstack_up.clone();
++            Task::spawn_link(&slf, async move {
++                let mut rx = packets_in.lock().await;
++                while let Some(pkt) = rx.recv().await {
++                    if up
++                        .send((netstack_id, vec![ts_packet::PacketMut::from(pkt)]))
++                        .is_err()
++                    {
++                        break;
++                    }
++                }
++                tracing::warn!("tun uplink shut down!");
++            })
++            .await;
++            Task::spawn_link(&slf, async move {
++                let mut down = netstack_down;
++                while let Some(bufs) = down.recv().await {
++                    for buf in bufs {
++                        if packets_out.send(buf.as_ref().to_vec()).is_err() {
++                            break;
++                        }
++                    }
++                }
++                tracing::warn!("tun downlink shut down!");
++            })
++            .await;
++        } else {
++            let netstack_ref = NetstackActor::supervise(
++                &slf,
++                (
++                    env.clone(),
++                    netstack::netcore::Config {
++                        tcp_buffer_size: 64 * 1024,
++                        command_channel_capacity: Some(128),
++                        ..Default::default()
++                    },
++                    netstack_id,
++                    netstack_up,
++                    Arc::new(Mutex::new(netstack_down)),
++                ),
++            )
++            .spawn()
++            .await;
++            let (ch,) = netstack_ref
++                .ask(netstack_actor::GetChannel)
++                .await
++                .expect("netstack channel");
++            channel = Some(ch);
++        }
+ 
+         control_runner::DialerActor::supervise(&slf, env.clone())
+             .spawn()
+@@ -136,20 +221,23 @@ impl kameo::Actor for Runtime {
+         ControlRunner::supervise(
+             &slf,
+             control_runner::Params {
+-                config: config.control_config,
+-                auth_key: config.auth_key,
++                config: control_config,
++                auth_key,
+                 env: env.clone(),
+             },
+         )
++        .restart_policy(kameo::supervision::RestartPolicy::Never)
+         .spawn()
+         .await;
+ 
+         // Actors we forward messages for:
+         env.wait::<ControlRunner>(None).await?;
+-        env.wait::<NetstackActor>(None).await?;
++        if !has_tun {
++            env.wait::<NetstackActor>(None).await?;
++        }
+         env.wait::<PeerTracker>(None).await?;
+ 
+-        Ok(Self { env })
++        Ok(Self { env, channel })
+     }
+ }
+ 
+@@ -179,11 +267,17 @@ forward!(
+     control_runner::Ipv4,
+     control_runner::Ipv6,
+     control_runner::SelfNode,
++    control_runner::SelfProfile,
++    control_runner::RefreshNetmap,
+     control_runner::AuthUrl,
++    control_runner::StartRegistration,
++    control_runner::GoOffline,
++    control_runner::GoOnline,
+ );
+ forward!(
+     PeerTracker,
+     peer_tracker::PeerByName,
+     peer_tracker::PeerByTailnetIp,
+-    peer_tracker::PeerByAcceptedRoute
++    peer_tracker::PeerByAcceptedRoute,
++    peer_tracker::AllPeers
+ );
+diff --git a/crates/ts_runtime/src/path_discoverer.rs b/crates/ts_runtime/src/path_discoverer.rs
+index 33c576c..8337e53 100644
+--- a/crates/ts_runtime/src/path_discoverer.rs
++++ b/crates/ts_runtime/src/path_discoverer.rs
+@@ -57,6 +57,7 @@ use crate::{
+ pub struct PathDiscoverer {
+     active_peers: ActivePeers,
+     best_paths: BestPathMap,
++    best_latencies: HashMap<PeerId, Duration>,
+     env: Env,
+ }
+ 
+@@ -65,10 +66,15 @@ pub type BestPathMap = HashMap<PeerId, (UnderlayTransportId, DynEndpoint)>;
+ #[derive(Clone)]
+ pub struct BestPaths(pub Arc<BestPathMap>);
+ 
++/// Best measured RTT latency per peer, keyed by internal peer id.
++#[derive(Clone)]
++pub struct PeerLatencies(pub Arc<HashMap<PeerId, Duration>>);
++
+ #[derive(Clone)]
+ struct PeerBestPath {
+     peer: PeerId,
+     ep: Option<(UnderlayTransportId, DynEndpoint)>,
++    latency: Option<Duration>,
+ }
+ 
+ impl kameo::Actor for PathDiscoverer {
+@@ -83,6 +89,7 @@ impl kameo::Actor for PathDiscoverer {
+         Ok(Self {
+             env,
+             best_paths: Default::default(),
++            best_latencies: Default::default(),
+             active_peers: Default::default(),
+         })
+     }
+@@ -124,14 +131,22 @@ impl Message<ActivePeers> for PathDiscoverer {
+         }
+ 
+         let mut any_deleted = false;
++        let mut any_latency_removed = false;
+         for to_delete in self.active_peers.difference(&msg) {
+             // deletions are handled by the PeerPds themselves
+             any_deleted = any_deleted || self.best_paths.remove(to_delete).is_some();
++            any_latency_removed = any_latency_removed || self.best_latencies.remove(to_delete).is_some();
+         }
+ 
+         if any_deleted {
+             self.publish_best_paths().await;
+         }
++        if any_latency_removed {
++            self.env
++                .publish(PeerLatencies(Arc::new(self.best_latencies.clone())))
++                .await
++                .unwrap();
++        }
+ 
+         self.active_peers = msg;
+     }
+@@ -142,7 +157,7 @@ impl Message<PeerBestPath> for PathDiscoverer {
+ 
+     async fn handle(
+         &mut self,
+-        PeerBestPath { peer, ep }: PeerBestPath,
++        PeerBestPath { peer, ep, latency }: PeerBestPath,
+         _ctx: &mut Context<Self, Self::Reply>,
+     ) {
+         let changed = match ep {
+@@ -153,17 +168,29 @@ impl Message<PeerBestPath> for PathDiscoverer {
+             None => self.best_paths.remove(&peer).is_some(),
+         };
+ 
+-        if !changed {
+-            return;
++        if changed {
++            self.publish_best_paths().await;
+         }
+ 
+-        self.publish_best_paths().await;
++        let latency_changed = match latency {
++            Some(latency) => match self.best_latencies.insert(peer, latency) {
++                Some(old) => old != latency,
++                None => true,
++            },
++            None => self.best_latencies.remove(&peer).is_some(),
++        };
++        if latency_changed {
++            self.env
++                .publish(PeerLatencies(Arc::new(self.best_latencies.clone())))
++                .await
++                .unwrap();
++        }
+     }
+ }
+ 
+ type TxId = [u8; 12];
+ 
+-const PROBE_PERIOD: Duration = Duration::from_millis(5_000);
++const PROBE_PERIOD: Duration = Duration::from_millis(2_000);
+ 
+ /// Duration after which peers' "seen endpoints" are cleaned up if they haven't sent traffic.
+ const SEEN_ENDPOINTS_TIMEOUT: Duration = Duration::from_millis(30_000);
+@@ -202,6 +229,9 @@ struct PeerPd {
+     /// probes).
+     started_probing: bool,
+ 
++    /// Whether a best path was published for this peer (used to clear it when paths are lost).
++    had_best_path: bool,
++
+     /// Records for current-generation probes (in-flight, or newly succeeded).
+     current_probes: HashMap<DynEndpoint, ProbeState>,
+     /// Lookup from transaction id to the endpoint to which it corresponds.
+@@ -268,8 +298,6 @@ impl PeerPd {
+         self.tx_lookup.clear();
+         self.previous_probe_latencies.clear();
+ 
+-        let latencies_was_empty = self.previous_probe_latencies.is_empty();
+-
+         for (ep, state) in self.current_probes.drain() {
+             let ProbeState::Success { latency, transport } = state else {
+                 tracing::trace!(?ep, "probe did not succeed before next start_probe");
+@@ -281,20 +309,24 @@ impl PeerPd {
+                 .insert((transport, ep), latency);
+         }
+ 
+-        if latencies_was_empty != self.previous_probe_latencies.is_empty() {
+-            let best = self
+-                .previous_probe_latencies
+-                .iter()
+-                .min_by_key(|&(_, dur)| dur);
+-
++        let best = self
++            .previous_probe_latencies
++            .iter()
++            .min_by_key(|&(_, dur)| dur);
++        let best_ep = best.map(|((transport, ep), _latency)| (*transport, ep.clone()));
++        let best_latency = best.map(|(_, latency)| *latency);
++        let publish_missing = best_ep.is_none() && self.had_best_path;
++        if best_ep.is_some() || publish_missing {
+             self.env
+                 .publish_noretain(PeerBestPath {
+                     peer: self.peer_id,
+-                    ep: best.map(|((transport, ep), _latency)| (*transport, ep.clone())),
++                    ep: best_ep.clone(),
++                    latency: best_latency,
+                 })
+                 .await
+                 .unwrap();
+         }
++        self.had_best_path = best_ep.is_some();
+ 
+         // Send `CallMeMaybe`s on all disco coordinator endpoints. Reminder: coord_endpoints_ctrl is
+         // already filtered at reception-time by Endpoint::is_disco_coordinator.
+@@ -408,6 +440,36 @@ impl PeerPd {
+             age <= SEEN_ENDPOINTS_TIMEOUT
+         });
+     }
++
++    /// Immediately publish the best probed endpoint once a pong has been measured,
++    /// instead of waiting for the next periodic probe round.
++    async fn publish_best_from_current(&mut self) {
++        let best = self
++            .current_probes
++            .iter()
++            .filter_map(|(ep, state)| match state {
++                ProbeState::Success { latency, transport } => {
++                    Some((*latency, *transport, ep.clone()))
++                }
++                ProbeState::InFlight { .. } => None,
++            })
++            .min_by_key(|(latency, _, _)| *latency);
++
++        let Some((latency, transport, ep)) = best else {
++            return;
++        };
++
++        self.had_best_path = true;
++
++        let _ = self
++            .env
++            .publish_noretain(PeerBestPath {
++                peer: self.peer_id,
++                ep: Some((transport, ep)),
++                latency: Some(latency),
++            })
++            .await;
++    }
+ }
+ 
+ /// Periodic maintenance message triggering probes.
+@@ -441,6 +503,7 @@ impl kameo::Actor for PeerPd {
+             env,
+             peer_id,
+             started_probing: false,
++            had_best_path: false,
+             previous_probe_latencies: Default::default(),
+             this_node_endpoints: Default::default(),
+             disco_key: Default::default(),
+@@ -553,42 +616,63 @@ impl Message<IncomingDiscoMsg> for PeerPd {
+ 
+     #[tracing::instrument(skip_all, fields(sender = ?msg.sender, transport_id = ?msg.transport))]
+     async fn handle(&mut self, msg: IncomingDiscoMsg, _ctx: &mut Context<Self, Self::Reply>) {
++        let sender = msg.sender.clone();
++        let transport = msg.transport;
+         let pkt = msg.packet.get();
+ 
+         if Some(pkt.sender_pubkey()) != self.disco_key.as_ref() {
+             return;
+         }
+ 
+-        self.seen_peer_endpoints.insert(msg.sender, Instant::now());
++        let is_new_endpoint = self
++            .seen_peer_endpoints
++            .insert(sender.clone(), Instant::now())
++            .is_none();
+ 
+-        let Some(pong) = pkt.as_msg::<Pong>() else {
+-            return;
+-        };
++        if let Some(pong) = pkt.as_msg::<Pong>() {
++            tracing::trace!("got pong");
+ 
+-        tracing::trace!("got pong");
++            let tx_id = pong.tx_id;
++            let Some(ep) = self.tx_lookup.remove(&tx_id) else {
++                tracing::trace!(tx_id = ?format_args!("{:x?}", IterFmt::contiguous(&tx_id)), "no pong known with this tx id");
++                return;
++            };
+ 
+-        let Some(ep) = self.tx_lookup.remove(&pong.tx_id) else {
+-            tracing::trace!(tx_id = ?format_args!("{:x?}", IterFmt::contiguous(&pong.tx_id)), "no pong known with this tx id");
+-            return;
+-        };
++            let Some(entry) = self.current_probes.get_mut(&ep) else {
++                // this endpoint must have been removed while the check was in-flight, drop it
++                tracing::trace!(peer_id = ?self.peer_id, ?ep, "drop probe with missing state entry");
++                return;
++            };
+ 
+-        let Some(entry) = self.current_probes.get_mut(&ep) else {
+-            // this endpoint must have been removed while the check was in-flight, drop it
+-            tracing::trace!(peer_id = ?self.peer_id, ?ep, "drop probe with missing state entry");
+-            return;
+-        };
++            let ProbeState::InFlight { sent, .. } = &entry else {
++                tracing::warn!("got ping response but it wasn't in-flight in endpoint entry");
++                return;
++            };
+ 
+-        let ProbeState::InFlight { sent, .. } = &entry else {
+-            tracing::warn!("got ping response but it wasn't in-flight in endpoint entry");
+-            return;
+-        };
++            let elapsed = Instant::now() - *sent;
++            tracing::trace!(rtt = ?elapsed, endpoint = ?ep, peer_id = %self.peer_id, "measured latency");
+ 
+-        let elapsed = Instant::now() - *sent;
+-        tracing::trace!(rtt = ?elapsed, endpoint = ?ep, peer_id = %self.peer_id, "measured latency");
++            *entry = ProbeState::Success {
++                latency: elapsed,
++                transport,
++            };
++            self.publish_best_from_current().await;
++            return;
++        }
+ 
+-        *entry = ProbeState::Success {
+-            latency: elapsed,
+-            transport: msg.transport,
+-        };
++        // The peer reached out from a new endpoint (for example its own disco ping). Probe it
++        // back right away so a direct path is measured without waiting for the next probe round.
++        if is_new_endpoint && self.started_probing && !sender.is_disco_coordinator() {
++            if let Some(disco_key) = self.disco_key {
++                Self::send_disco_ping(
++                    &self.env,
++                    sender,
++                    disco_key,
++                    &mut self.current_probes,
++                    &mut self.tx_lookup,
++                )
++                .await;
++            }
++        }
+     }
+ }
+diff --git a/crates/ts_runtime/src/peer_tracker.rs b/crates/ts_runtime/src/peer_tracker.rs
+index 60339a0..49f8dfd 100644
+--- a/crates/ts_runtime/src/peer_tracker.rs
++++ b/crates/ts_runtime/src/peer_tracker.rs
+@@ -1,12 +1,13 @@
+ //! Peer delta update tracking.
+ 
+ use std::{
+-    collections::HashSet,
++    collections::{HashMap, HashSet},
+     net::IpAddr,
+     sync::{
+         Arc,
+         atomic::{AtomicU32, Ordering},
+     },
++    time::Duration,
+ };
+ 
+ use kameo::{
+@@ -18,13 +19,14 @@ use ts_bart::RoutingTable;
+ use ts_control::Node;
+ use ts_transport::PeerId;
+ 
+-use crate::{Error, env::Env, kv};
++use crate::{Error, env::Env, kv, path_discoverer::PeerLatencies};
+ 
+ /// Actor that tracks peer delta updates and emits new states.
+ pub struct PeerTracker {
+     seen_state_update: bool,
+     pending_requests: Vec<Pending>,
+     env: Env,
++    latencies: Arc<HashMap<PeerId, Duration>>,
+ }
+ 
+ pub(crate) const KV_OWNER: ts_kv_store::Owner = ts_kv_store::Owner("peer tracker");
+@@ -59,6 +61,15 @@ impl PeerTracker {
+ 
+         ids.iter().filter_map(|id| txn.Peers.get(id)).collect()
+     }
++
++    /// Get all peers currently known from the control plane netmap with best measured RTT.
++    fn collect_all_peers(&self) -> Vec<(Node, Option<Duration>)> {
++        let txn = self.env.kv_store().begin_ro_transaction(KV_OWNER);
++        txn.Peers
++            .iter()
++            .map(|(id, node)| (node.clone(), self.latencies.get(id).copied()))
++            .collect()
++    }
+ }
+ 
+ impl kameo::Actor for PeerTracker {
+@@ -67,20 +78,31 @@ impl kameo::Actor for PeerTracker {
+ 
+     async fn on_start(env: Self::Args, slf: ActorRef<Self>) -> Result<Self, Self::Error> {
+         env.subscribe::<Arc<ts_control::StateUpdate>>(&slf).await?;
++        env.subscribe::<PeerLatencies>(&slf).await?;
+         env.register(None, &slf).await?;
+ 
+         Ok(Self {
+             pending_requests: Default::default(),
+             seen_state_update: false,
+             env,
++            latencies: Default::default(),
+         })
+     }
+ }
+ 
++impl Message<PeerLatencies> for PeerTracker {
++    type Reply = ();
++
++    async fn handle(&mut self, msg: PeerLatencies, _ctx: &mut Context<Self, Self::Reply>) {
++        self.latencies = msg.0;
++    }
++}
++
+ enum Pending {
+     PeerByName(PeerByName, ReplySender<Option<Node>>),
+     AcceptedRoute(PeerByAcceptedRoute, ReplySender<Vec<Node>>),
+     TailnetIp(PeerByTailnetIp, ReplySender<Option<Node>>),
++    AllPeers(AllPeers, ReplySender<Vec<(Node, Option<Duration>)>>),
+ }
+ 
+ // For messages with arguments, a struct is generated with the args as fields. They aren't
+@@ -96,6 +118,30 @@ mod msg_impl {
+ 
+     #[kameo::messages]
+     impl PeerTracker {
++        /// List all peers currently known from the control plane netmap.
++        ///
++        /// Waits until we've received at least one peer update from control.
++        #[message(ctx)]
++        pub fn all_peers(
++            &mut self,
++            ctx: &mut Context<Self, DelegatedReply<Vec<(Node, Option<Duration>)>>>,
++        ) -> DelegatedReply<Vec<(Node, Option<Duration>)>> {
++            let (deleg, sender) = ctx.reply_sender();
++            let Some(sender) = sender else { return deleg };
++
++            if !self.seen_state_update {
++                tracing::debug!("no peer state seen yet, queueing all-peers request");
++
++                self.pending_requests.push(Pending::AllPeers(AllPeers, sender));
++
++                return deleg;
++            }
++
++            sender.send(self.collect_all_peers());
++
++            deleg
++        }
++
+         /// Lookup a peer by name.
+         ///
+         /// Waits until we've received at least one peer update from control.
+@@ -344,6 +390,9 @@ impl PeerTracker {
+                 Pending::AcceptedRoute(PeerByAcceptedRoute { ip }, reply) => {
+                     reply.send(self.get_route(ip.into()));
+                 }
++                Pending::AllPeers(_req, reply) => {
++                    reply.send(self.collect_all_peers());
++                }
+             }
+         }
+     }
+diff --git a/src/config/mod.rs b/src/config/mod.rs
+index 522309f..0165488 100644
+--- a/src/config/mod.rs
++++ b/src/config/mod.rs
+@@ -48,6 +48,17 @@ pub struct Config {
+     ///
+     /// [KB article on ephemeral nodes]: https://tailscale.com/docs/features/ephemeral-nodes
+     pub ephemeral: bool,
++
++    /// Optional raw TUN bridge. When set, the runtime forwards raw IP packets between the
++    /// overlay and the bridge instead of using the built-in smoltcp netstack.
++    pub tun_bridge: Option<crate::TunBridge>,
++
++    /// Optional path where the last full netmap response is cached for fast startup replay.
++    pub netmap_cache_path: Option<String>,
++
++    /// When true, registration with the control server is deferred until
++    /// [`Device::start_registration`] is called.
++    pub defer_registration: bool,
+ }
+ 
+ impl Config {
+@@ -160,6 +171,8 @@ impl From<&Config> for ts_control::Config {
+             server_url: value.control_server_url.clone(),
+             tags: value.requested_tags.clone(),
+             ephemeral: value.ephemeral,
++            netmap_cache_path: value.netmap_cache_path.clone(),
++            defer_registration: value.defer_registration,
+         }
+     }
+ }
+@@ -182,6 +195,9 @@ impl Default for Config {
+             requested_hostname: None,
+             requested_tags: vec![],
+             ephemeral: false,
++            tun_bridge: None,
++            netmap_cache_path: None,
++            defer_registration: false,
+         }
+     }
+ }
+diff --git a/src/lib.rs b/src/lib.rs
+index a67978e..a9d7f3e 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -136,6 +136,10 @@ pub use config::Config;
+ pub use error::{Error, InternalErrorKind};
+ #[doc(inline)]
+ pub use ts_control::Node as NodeInfo;
++#[doc(inline)]
++pub use ts_control::SelfProfile;
++#[doc(inline)]
++pub use ts_runtime::TunBridge;
+ use ts_netstack_smoltcp::{CreateSocket, netcore::Channel};
+ use ts_runtime::{Spawn, control_runner::AuthResponse};
+ 
+@@ -179,7 +183,7 @@ pub mod ssh;
+ #[derive(Clone)]
+ pub struct Device {
+     runtime: ts_runtime::ActorRef<ts_runtime::Runtime>,
+-    channel: Channel,
++    channel: Option<Channel>,
+     shutting_down: Arc<AtomicBool>,
+ }
+ 
+@@ -237,6 +241,7 @@ impl Device {
+             control_config: config.into(),
+             auth_key,
+             keys,
++            tun_bridge: config.tun_bridge.clone(),
+         });
+ 
+         rt.wait_for_startup_result()
+@@ -244,7 +249,7 @@ impl Device {
+             .map_err(ts_runtime::Error::from)?;
+ 
+         let (channel,) = rt
+-            .ask(ts_runtime::GetChannel)
++            .ask(ts_runtime::GetChannelOpt)
+             .await
+             .map_err(ts_runtime::Error::from)?;
+ 
+@@ -352,6 +357,72 @@ impl Device {
+             .map_err(Into::into)
+     }
+ 
++    /// Close the control connection so the node is marked offline in the tailnet, while keeping
++    /// DERP connections, paths and tunnel sessions alive for a fast reconnect.
++    pub async fn go_offline(&self) -> Result<(), Error> {
++        self.runtime()?
++            .ask(ts_runtime::control_runner::GoOffline)
++            .await
++            .map_err(ts_runtime::Error::from)?;
++        Ok(())
++    }
++
++    /// Re-establish the control connection and register again after [`go_offline`].
++    pub async fn go_online(&self) -> Result<(), Error> {
++        self.runtime()?
++            .ask(ts_runtime::control_runner::GoOnline)
++            .await
++            .map_err(ts_runtime::Error::from)?;
++        Ok(())
++    }
++
++    /// Begin registration with the control server when the device was started with
++    /// `Config::defer_registration`.
++    pub async fn start_registration(&self) -> Result<(), Error> {
++        self.runtime()?
++            .ask(ts_runtime::control_runner::StartRegistration)
++            .await
++            .map_err(ts_runtime::Error::from)?;
++        Ok(())
++    }
++
++    /// Actively request a fresh netmap from the control server (picks up admin-side edits).
++    pub async fn refresh_netmap(&self) -> Result<Option<NodeInfo>, Error> {
++        self.runtime()?
++            .ask(ts_runtime::control_runner::RefreshNetmap)
++            .await
++            .map_err(ts_runtime::Error::from)
++            .map_err(Into::into)
++    }
++
++    /// Get the display-friendly identity of the signed-in Tailscale user, if known.
++    pub async fn self_profile(&self) -> Result<Option<SelfProfile>, Error> {
++        self.runtime()?
++            .ask(ts_runtime::control_runner::SelfProfile)
++            .await
++            .map_err(ts_runtime::Error::from)
++            .map_err(Into::into)
++    }
++
++    /// List all peers currently known in the tailnet netmap.
++    pub async fn peers(&self) -> Result<Vec<NodeInfo>, Error> {
++        Ok(self
++            .peers_with_latency()
++            .await?
++            .into_iter()
++            .map(|(node, _latency)| node)
++            .collect())
++    }
++
++    /// List all peers currently known in the tailnet netmap together with the best measured RTT.
++    pub async fn peers_with_latency(&self) -> Result<Vec<(NodeInfo, Option<Duration>)>, Error> {
++        self.runtime()?
++            .ask(ts_runtime::peer_tracker::AllPeers)
++            .await
++            .map_err(ts_runtime::Error::from)
++            .map_err(Into::into)
++    }
++
+     /// Look up the peer(s) with the most-specific route matches for `ip`.
+     pub async fn peers_with_route(&self, ip: IpAddr) -> Result<Vec<NodeInfo>, Error> {
+         self.runtime()?
+@@ -404,7 +475,9 @@ impl Device {
+     /// Get the netstack channel, or [`Error::DeviceShutdown`] if this device has been shut down.
+     fn channel(&self) -> Result<&Channel, Error> {
+         self.check_shutdown()?;
+-        Ok(&self.channel)
++        self.channel
++            .as_ref()
++            .ok_or(Error::Internal(InternalErrorKind::Actor))
+     }
+ 
+     /// Prefer using [`Device::runtime`] and [`Device::channel`] to calling this directly.

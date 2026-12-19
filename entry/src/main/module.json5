@@ -1,1 +1,51 @@
-{"module":{"abilities":[{"description":"$string:entryability_desc","exported":true,"icon":"$media:icon","label":"$string:entryability_label","name":"EntryAbility","skills":[{"actions":["action.system.home"],"entities":["entity.system.home"]}],"srcEntry":"./ets/entryability/EntryAbility.ets","startWindowBackground":"$color:start_window_background","startWindowIcon":"$media:icon"}],"deliveryWithInstall":true,"description":"$string:module_desc","deviceTypes":["phone","tablet","2in1"],"extensionAbilities":[{"exported":false,"name":"VpnExtensionAbility","srcEntry":"./ets/vpnextension/VpnExtensionAbility.ets","type":"vpn"}],"installationFree":false,"mainElement":"EntryAbility","name":"entry","pages":"$profile:main_pages","requestPermissions":[{"name":"ohos.permission.INTERNET"}],"type":"entry"}}
+{
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "description": "$string:module_desc",
+    "mainElement": "EntryAbility",
+    "deviceTypes": ["phone", "tablet", "2in1"],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    "metadata": [
+      {
+        "name": "ohos.arkui.UIMaterial.state",
+        "value": "enable"
+      }
+    ],
+    "requestPermissions": [
+      { "name": "ohos.permission.INTERNET" },
+      { "name": "ohos.permission.GET_NETWORK_INFO" },
+      { "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" }
+    ],
+    "abilities": [
+      {
+        "name": "EntryAbility",
+        "srcEntry": "./ets/entryability/EntryAbility.ets",
+        "description": "$string:entryability_desc",
+        "icon": "$media:icon",
+        "label": "$string:entryability_label",
+        "exported": true,
+        "startWindow": "$profile:start_window",
+        "startWindowIcon": "$media:start_transparent",
+        "startWindowBackground": "$color:start_window_background",
+        "backgroundModes": ["dataTransfer"],
+        "skills": [
+          {
+            "entities": ["entity.system.home"],
+            "actions": ["ohos.want.action.home"]
+          }
+        ]
+      }
+    ],
+    "extensionAbilities": [
+      {
+        "name": "VpnExtensionAbility",
+        "srcEntry": "./ets/vpnextension/VpnExtensionAbility.ets",
+        "type": "vpn",
+        "exported": false
+      }
+    ]
+  }
+}

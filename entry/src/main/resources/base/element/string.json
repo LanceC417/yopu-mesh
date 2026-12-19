@@ -1,1 +1,592 @@
-{"string": [{"name": "module_desc", "value": "YOPU组网入口模块"}, {"name": "entryability_desc", "value": "把你的设备组成只有你能访问的私人网络"}, {"name": "entryability_label", "value": "YOPU组网"}]}
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "YOPU组网入口模块"
+    },
+    {
+      "name": "entryability_desc",
+      "value": "把你的设备组成只有你能访问的私人网络"
+    },
+    {
+      "name": "entryability_label",
+      "value": "YOPU组网"
+    },
+    {
+      "name": "brand_name",
+      "value": "YOPU组网"
+    },
+    {
+      "name": "brand_en",
+      "value": "YMESH"
+    },
+    {
+      "name": "tagline",
+      "value": "把你的设备组成只有你能访问的私人网络"
+    },
+    {
+      "name": "disclaimer",
+      "value": "非官方客户端 · 兼容 Tailscale 网络"
+    },
+    {
+      "name": "common_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "common_back",
+      "value": "返回"
+    },
+    {
+      "name": "common_settings",
+      "value": "设置"
+    },
+    {
+      "name": "common_about",
+      "value": "关于"
+    },
+    {
+      "name": "common_device_detail",
+      "value": "设备详情"
+    },
+    {
+      "name": "common_login",
+      "value": "登录"
+    },
+    {
+      "name": "common_signing_in",
+      "value": "登录中…"
+    },
+    {
+      "name": "login_subtitle",
+      "value": "使用已有的 Tailscale 网络身份加入，不创建独立账号。"
+    },
+    {
+      "name": "login_browser",
+      "value": "浏览器授权登录"
+    },
+    {
+      "name": "login_authkey",
+      "value": "使用 auth key 登录"
+    },
+    {
+      "name": "login_waiting_title",
+      "value": "正在连接 Tailscale…"
+    },
+    {
+      "name": "login_waiting_body",
+      "value": "正在从协调服务器获取授权链接，获取后会在应用内打开登录页。"
+    },
+    {
+      "name": "login_waiting_preview",
+      "value": "首次授权需要登录 Tailscale 账号；完成后会自动返回。"
+    },
+    {
+      "name": "login_authkey_desc",
+      "value": "在 Tailscale 管理台创建 auth key 后粘贴到下方，仅保存在本机。"
+    },
+    {
+      "name": "login_authkey_preview",
+      "value": "auth key 将直接提交给 Tailscale 协调服务器用于本次登录，不会保存在本机。"
+    },
+    {
+      "name": "login_err_empty",
+      "value": "请输入 auth key"
+    },
+    {
+      "name": "login_err_format",
+      "value": "auth key 格式不正确，应以 tskey- 开头"
+    },
+    {
+      "name": "login_err_failed",
+      "value": "登录失败，请重试"
+    },
+    {
+      "name": "login_err_rejected",
+      "value": "auth key 被拒绝或已过期，请重新生成后重试"
+    },
+    {
+      "name": "login_err_network",
+      "value": "无法连接协调服务器，请检查网络后重试"
+    },
+    {
+      "name": "login_err_session_expired",
+      "value": "登录已失效，请重新登录"
+    },
+    {
+      "name": "login_web_title",
+      "value": "登录 Tailscale"
+    },
+    {
+      "name": "login_web_hint",
+      "value": "完成登录后自动返回应用"
+    },
+    {
+      "name": "login_web_external",
+      "value": "浏览器打开"
+    },
+    {
+      "name": "login_err_dialog",
+      "value": "无法打开输入框，请重试"
+    },
+    {
+      "name": "login_preview_footer",
+      "value": "实验性内核 tailscale-rs · 登录凭据仅保存在本机"
+    },
+    {
+      "name": "home_eyebrow",
+      "value": "YOUR PRIVATE NETWORK"
+    },
+    {
+      "name": "home_title",
+      "value": "我的私人网络"
+    },
+    {
+      "name": "state_connected",
+      "value": "已连接"
+    },
+    {
+      "name": "state_connecting",
+      "value": "连接中…"
+    },
+    {
+      "name": "state_disconnected",
+      "value": "未连接"
+    },
+    {
+      "name": "state_connected_detail",
+      "value": "本设备已接入 Tailscale 组网"
+    },
+    {
+      "name": "state_connecting_detail",
+      "value": "正在与 tailnet 建立连接"
+    },
+    {
+      "name": "state_disconnected_detail",
+      "value": "打开开关，让本设备接入 Tailscale 组网"
+    },
+    {
+      "name": "preview_banner",
+      "value": "预览模式 · 当前为演示数据，真实引擎尚未接入"
+    },
+    {
+      "name": "devices_section",
+      "value": "设备"
+    },
+    {
+      "name": "devices_meta_offline",
+      "value": "上次可见 %d 台在线"
+    },
+    {
+      "name": "devices_meta_online",
+      "value": "%d 台在线 · 共 %d 台"
+    },
+    {
+      "name": "device_online",
+      "value": "在线"
+    },
+    {
+      "name": "device_seen_now",
+      "value": "现在"
+    },
+    {
+      "name": "device_offline",
+      "value": "离线"
+    },
+    {
+      "name": "devices_empty_title",
+      "value": "还没有设备"
+    },
+    {
+      "name": "devices_empty_body",
+      "value": "在 Tailscale 管理台把设备加入你的 tailnet 后，会显示在这里。"
+    },
+    {
+      "name": "footer_preview",
+      "value": "预览模式"
+    },
+    {
+      "name": "devices_a11y_online",
+      "value": "%s，在线，延迟 %d 毫秒，%s"
+    },
+    {
+      "name": "devices_a11y_offline",
+      "value": "%s，离线，%s"
+    },
+    {
+      "name": "devices_a11y_online_simple",
+      "value": "%s，在线，%s"
+    },
+    {
+      "name": "devices_a11y_hint",
+      "value": "双击查看设备详情"
+    },
+    {
+      "name": "detail_tailnet",
+      "value": "tailnet 地址"
+    },
+    {
+      "name": "detail_copy_ip",
+      "value": "复制 IP"
+    },
+    {
+      "name": "detail_copied",
+      "value": "已复制"
+    },
+    {
+      "name": "detail_copy_ip_a11y_copied",
+      "value": "已复制 IP 地址"
+    },
+    {
+      "name": "detail_copy_ip_a11y",
+      "value": "复制 %s 的 IP 地址 %s"
+    },
+    {
+      "name": "detail_magicdns",
+      "value": "MagicDNS 名"
+    },
+    {
+      "name": "detail_latency",
+      "value": "延迟"
+    },
+    {
+      "name": "detail_last_seen",
+      "value": "上次在线"
+    },
+    {
+      "name": "detail_key_expiry",
+      "value": "密钥过期"
+    },
+    {
+      "name": "detail_unavailable",
+      "value": "设备不可用"
+    },
+    {
+      "name": "toast_copied_ip",
+      "value": "已复制 %s"
+    },
+    {
+      "name": "toast_copy_failed",
+      "value": "复制失败，请重试"
+    },
+    {
+      "name": "power_disconnect",
+      "value": "断开私人网络"
+    },
+    {
+      "name": "power_cancel",
+      "value": "取消连接"
+    },
+    {
+      "name": "power_connect",
+      "value": "连接私人网络"
+    },
+    {
+      "name": "power_hint",
+      "value": "双击切换连接状态"
+    },
+    {
+      "name": "settings_not_signed_in",
+      "value": "未登录"
+    },
+    {
+      "name": "settings_sign_out",
+      "value": "退出登录"
+    },
+    {
+      "name": "settings_sign_out_title",
+      "value": "退出登录？"
+    },
+    {
+      "name": "settings_sign_out_message",
+      "value": "退出后会清除本机的登录状态，需要重新通过浏览器授权或 auth key 登录。"
+    },
+    {
+      "name": "settings_account",
+      "value": "账号"
+    },
+    {
+      "name": "settings_connection",
+      "value": "连接"
+    },
+    {
+      "name": "settings_auto_reconnect",
+      "value": "自动重连"
+    },
+    {
+      "name": "settings_auto_reconnect_desc",
+      "value": "掉线或网络切换后自动恢复连接"
+    },
+    {
+      "name": "settings_keep_alive",
+      "value": "后台保活"
+    },
+    {
+      "name": "settings_keep_alive_desc",
+      "value": "切到后台后尽量保持连接"
+    },
+    {
+      "name": "settings_preview_note",
+      "value": "预览模式下这些开关只保存在本机；真实自动重连与后台保活将在引擎接入后生效。"
+    },
+    {
+      "name": "settings_engine",
+      "value": "引擎"
+    },
+    {
+      "name": "settings_engine_status",
+      "value": "引擎状态"
+    },
+    {
+      "name": "settings_engine_preview",
+      "value": "未接入 · 预览模式"
+    },
+    {
+      "name": "settings_engine_running",
+      "value": "运行中"
+    },
+    {
+      "name": "settings_core_component",
+      "value": "核心组件"
+    },
+    {
+      "name": "core_preview_value",
+      "value": "%s（尚未接入）"
+    },
+    {
+      "name": "settings_about_entry",
+      "value": "关于 YOPU组网"
+    },
+    {
+      "name": "settings_appearance",
+      "value": "外观"
+    },
+    {
+      "name": "settings_theme_row",
+      "value": "主题"
+    },
+    {
+      "name": "settings_account_tailscale_login",
+      "value": "Tailscale 授权登录"
+    },
+    {
+      "name": "common_ok",
+      "value": "好"
+    },
+    {
+      "name": "settings_language",
+      "value": "语言"
+    },
+    {
+      "name": "theme_system",
+      "value": "跟随系统"
+    },
+    {
+      "name": "theme_light",
+      "value": "浅色"
+    },
+    {
+      "name": "theme_dark",
+      "value": "深色"
+    },
+    {
+      "name": "lang_system",
+      "value": "跟随系统"
+    },
+    {
+      "name": "lang_zh",
+      "value": "简体中文"
+    },
+    {
+      "name": "lang_en",
+      "value": "English"
+    },
+    {
+      "name": "about_project",
+      "value": "项目"
+    },
+    {
+      "name": "about_project_value",
+      "value": "YOPU组网 / YMESH"
+    },
+    {
+      "name": "about_stack",
+      "value": "技术栈"
+    },
+    {
+      "name": "about_runtime",
+      "value": "运行环境"
+    },
+    {
+      "name": "about_version",
+      "value": "版本"
+    },
+    {
+      "name": "about_author",
+      "value": "作者"
+    },
+    {
+      "name": "about_license",
+      "value": "许可"
+    },
+    {
+      "name": "about_source",
+      "value": "源码仓库"
+    },
+    {
+      "name": "about_upstream",
+      "value": "上游项目"
+    },
+    {
+      "name": "about_notices",
+      "value": "声明"
+    },
+    {
+      "name": "about_notice_1",
+      "value": "非官方客户端，与 Tailscale, Inc. 无关联。兼容 Tailscale 网络，不重造核心引擎。"
+    },
+    {
+      "name": "about_notice_2",
+      "value": "实验软件：tailscale-rs 尚未完成，加密未经审计，不要用于生产环境或敏感场景。"
+    },
+    {
+      "name": "about_notice_3",
+      "value": "鸿蒙同一时间只允许一个系统 VPN；与 ClashH 同机时，用哪个开哪个。"
+    },
+    {
+      "name": "about_notice_4",
+      "value": "界面外壳代码以 BSD-3-Clause 许可发布，保留上游项目的 BSD 版权声明。"
+    },
+    {
+      "name": "about_link_failed",
+      "value": "无法打开链接"
+    },
+    {
+      "name": "value_plain",
+      "value": "%s"
+    },
+    {
+      "name": "common_close",
+      "value": "关闭"
+    },
+    {
+      "name": "common_confirm",
+      "value": "确定"
+    },
+    {
+      "name": "common_save",
+      "value": "保存"
+    },
+    {
+      "name": "settings_device_admin",
+      "value": "设备管理"
+    },
+    {
+      "name": "settings_api_credentials",
+      "value": "Tailscale API 凭据"
+    },
+    {
+      "name": "settings_api_configured",
+      "value": "已配置"
+    },
+    {
+      "name": "settings_api_unconfigured",
+      "value": "未配置"
+    },
+    {
+      "name": "settings_api_dialog_title",
+      "value": "配置 Tailscale API"
+    },
+    {
+      "name": "settings_api_dialog_desc",
+      "value": "在 Tailscale 管理台创建带 devices:core 权限的 OAuth client，填入 Client ID 与 Secret，用于删除离线设备。凭据仅保存在本机。"
+    },
+    {
+      "name": "settings_api_client_id",
+      "value": "OAuth Client ID"
+    },
+    {
+      "name": "settings_api_client_secret",
+      "value": "OAuth Client Secret"
+    },
+    {
+      "name": "settings_api_incomplete",
+      "value": "请填写 Client ID 和 Secret"
+    },
+    {
+      "name": "toast_api_saved",
+      "value": "API 凭据已保存"
+    },
+    {
+      "name": "delete_device",
+      "value": "删除设备"
+    },
+    {
+      "name": "delete_device_title",
+      "value": "删除这台设备？"
+    },
+    {
+      "name": "delete_device_message",
+      "value": "会从你的 tailnet 中移除这台离线设备。此操作不可撤销，重新加入需要重新授权。"
+    },
+    {
+      "name": "toast_device_deleted",
+      "value": "设备已删除"
+    },
+    {
+      "name": "toast_delete_failed",
+      "value": "删除失败，请检查凭据或网络"
+    },
+    {
+      "name": "toast_api_not_configured",
+      "value": "请先在设置中配置 Tailscale API 凭据"
+    },
+    {
+      "name": "device_this",
+      "value": "本机"
+    },
+    {
+      "name": "devices_loading",
+      "value": "正在加载设备…"
+    },
+    {
+      "name": "settings_api_clear",
+      "value": "清除已保存的凭据"
+    },
+    {
+      "name": "toast_api_cleared",
+      "value": "API 凭据已清除"
+    },
+    {
+      "name": "settings_identity_backup",
+      "value": "备份节点身份"
+    },
+    {
+      "name": "settings_identity_restore",
+      "value": "恢复节点身份"
+    },
+    {
+      "name": "toast_identity_backup_ok",
+      "value": "节点身份已备份"
+    },
+    {
+      "name": "toast_identity_backup_fail",
+      "value": "备份失败（可能尚未登录）"
+    },
+    {
+      "name": "toast_identity_restore_ok",
+      "value": "已恢复节点身份，请重新打开应用"
+    },
+    {
+      "name": "toast_identity_restore_fail",
+      "value": "恢复失败（没有可用备份）"
+    },
+    {
+      "name": "toast_identity_restore_disconnect",
+      "value": "请先断开连接再恢复节点身份"
+    },
+    {
+      "name": "toast_vpn_start_failed",
+      "value": "无法启动 VPN，请确认没有其他 VPN（如 ClashH）占用或已允许系统授权"
+    }
+  ]
+}
