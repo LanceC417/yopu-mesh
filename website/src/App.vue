@@ -4,7 +4,6 @@ import SiteHeader from './components/SiteHeader.vue'
 import HeroSection from './components/HeroSection.vue'
 import AccountSection from './components/AccountSection.vue'
 import ConceptSection from './components/ConceptSection.vue'
-import DesignSection from './components/DesignSection.vue'
 import ScopeSection from './components/ScopeSection.vue'
 import FaqSection from './components/FaqSection.vue'
 import SiteFooter from './components/SiteFooter.vue'
@@ -16,9 +15,8 @@ import SiteFooter from './components/SiteFooter.vue'
   <SiteHeader />
   <main id="main" tabindex="-1">
     <HeroSection />
-    <AccountSection />
     <ConceptSection />
-    <DesignSection />
+    <AccountSection />
     <ScopeSection />
     <FaqSection />
   </main>

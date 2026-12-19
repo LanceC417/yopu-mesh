@@ -51,10 +51,17 @@ const KEY_TUN_ADDRESS: string = 'tun_address';
 const KEY_TUN_HOSTNAME: string = 'tun_hostname';
 const KEY_DEVICE_CACHE: string = 'device_cache';
 const KEY_DEVICE_CACHE_OWNER: string = 'device_cache_owner';
+const KEY_DEVICE_CACHE_AT: string = 'device_cache_at';
 const DEFAULT_HOSTNAME: string = 'ymesh';
 const LEGACY_HOSTNAME: string = 'ymesh';
 const POLL_INTERVAL_MS: number = 250;
 const AUTH_KEY_TIMEOUT_MS: number = 30000;
+const CONNECT_RPC_TIMEOUT_MS: number = 20000;
+const RELEASE_RPC_TIMEOUT_MS: number = 15000;
+const DEVICE_CACHE_TTL_MS: number = 7 * 24 * 60 * 60 * 1000;
+const RETRY_BASE_MS: number = 2500;
+const RETRY_MAX_MS: number = 30000;
+const RETRY_MAX_ATTEMPTS: number = 8;
 
 function normalizeAppearance(value: string): string {
   if (value === APPEARANCE_LIGHT || value === APPEARANCE_DARK) {
@@ -70,10 +77,14 @@ function normalizeLanguage(value: string): string {
   return LANGUAGE_SYSTEM;
 }
 
+function isHttpsUrl(url: string): boolean {
+  return url.startsWith('https://') && url.indexOf('\n') < 0 && url.indexOf('\r') < 0;
+}
+
 /**
  * YMesh 状态中心：登录、连接、设备列表与偏好统一从这里读取。
  * 真实内核由 rust-core（tailscale-rs）经 NAPI 提供，界面只依赖 MeshSnapshot；
- * 内核状态通过 500ms 轮询同步到快照，不再包含任何本地演示/假连接逻辑。
+ * 内核状态通过 250ms 轮询同步到快照，不包含任何本地演示/假连接逻辑。
  */
 export class MeshStore {
   private static instance: MeshStore | undefined = undefined;
@@ -102,16 +113,17 @@ export class MeshStore {
   private tunAddress: string = '';
   private tunHostname: string = '';
   private vpnActive: boolean = false;
-  /** 预热中的 VPN 扩展（无 VPN 隧道、内核未注册控制面）。 */
+  /** 全预热中的 VPN 扩展（内核已就绪，空闲时本机离线，按需挂载 TUN）。 */
   private warmStarted: boolean = false;
   private desiredConnected: boolean = false;
   private retryTimer: number = -1;
+  private retryAttempt: number = 0;
   private networkTimer: number = -1;
   private netConn: connection.NetConnection | undefined = undefined;
   private lastPhase: string = '';
 
   getSnapshot(): MeshSnapshot {
-    return this.state;
+    return copySnapshot(this.state);
   }
 
   subscribe(listener: (snapshot: MeshSnapshot) => void): void {
@@ -158,8 +170,11 @@ export class MeshStore {
       const tailnet = String(await this.prefs.get(KEY_TAILNET, ''));
       const cacheOwner = String(await this.prefs.get(KEY_DEVICE_CACHE_OWNER, ''));
       const cacheRaw = String(await this.prefs.get(KEY_DEVICE_CACHE, ''));
+      const cacheAt = Number(await this.prefs.get(KEY_DEVICE_CACHE_AT, 0));
+      const cacheFresh = cacheAt > 0 && Date.now() - cacheAt <= DEVICE_CACHE_TTL_MS;
       let cachedDevices: MeshDevice[] = [];
-      if (signedIn && realSession && loginName.length > 0 && cacheOwner === loginName + '|' + tailnet && cacheRaw.length > 0) {
+      if (signedIn && realSession && loginName.length > 0 && cacheFresh &&
+        cacheOwner === loginName + '|' + tailnet && cacheRaw.length > 0) {
         cachedDevices = this.parseCachedDevices(cacheRaw);
       }
       this.apiClientId = String(await this.prefs.get(KEY_API_CLIENT_ID, ''));
@@ -170,6 +185,7 @@ export class MeshStore {
           secureSecret = legacySecret;
           await this.saveString(KEY_API_CLIENT_SECRET, '');
         } else {
+          // 资产库不可用时保留 preferences 中的旧明文，避免凭据丢失；下次保存成功会清空明文。
           secureSecret = legacySecret;
         }
       }
@@ -194,7 +210,6 @@ export class MeshStore {
         draft.appearance = appearance;
         draft.language = language;
         draft.initialized = true;
-        draft.previewMode = false;
         draft.connection = ConnectionState.Disconnected;
         draft.apiConfigured = this.apiClientId.length > 0 && this.apiClientSecret.length > 0;
         if (hasSession) {
@@ -206,7 +221,7 @@ export class MeshStore {
             tailnet: tailnet,
             loginMethod: method
           };
-          // 设备列表属于账号数据：有缓存时直接展示上次的真实列表（本机先标为离线，连接后刷新）。
+          // 冷启动先用缓存的设备列表占位，避免首屏空白；真实在线状态会在控制面确认后覆盖更新。
           draft.devices = cachedDevices;
           if (cachedDevices.length > 0) {
             this.markSelfOfflineIn(draft);
@@ -229,7 +244,6 @@ export class MeshStore {
       console.warn('[YMesh] load preferences failed: ' + (error as Error).message);
       this.mutate((draft: MeshSnapshot): void => {
         draft.initialized = true;
-        draft.previewMode = false;
       });
     }
   }
@@ -240,7 +254,7 @@ export class MeshStore {
     this.state = next;
     const target = this.listeners.slice();
     for (let i = 0; i < target.length; i++) {
-      target[i](next);
+      target[i](copySnapshot(next));
     }
   }
 
@@ -332,6 +346,7 @@ export class MeshStore {
 
   private startPolling(runId: number, mode: string): void {
     this.stopPolling();
+    this.lastPhase = '';
     this.pollRunId = runId;
     this.pollMode = mode;
     this.pollTimer = setInterval(() => {
@@ -342,29 +357,129 @@ export class MeshStore {
   /** 应用进入后台：满足条件时申请系统 dataTransfer 长时任务，真正保活进程与内核连接。 */
   onAppBackground(): void {
     this.appInBackground = true;
+    // 已连接或正在连接时，只要开启后台保活就申请长时任务，让连接过程与在线状态在后台继续。
     if (this.state.loginStage === LoginStage.SignedIn &&
-      this.state.connection === ConnectionState.Connected &&
+      (this.state.connection === ConnectionState.Connected ||
+        this.state.connection === ConnectionState.Connecting) &&
       this.state.backgroundKeepAlive &&
       this.abilityContext !== undefined) {
-      void backgroundKeeper.start(this.abilityContext);
+      if (!backgroundKeeper.isActive()) {
+        void backgroundKeeper.start(this.abilityContext);
+      }
     }
-    // 仅预热、并未真正连接时，退到后台就释放预热扩展。
-    if (this.state.connection === ConnectionState.Disconnected && this.warmStarted) {
-      this.releaseWarmCore();
+    // 仅预热、并未真正连接时，退到后台就释放预热扩展与内核。
+    if (this.state.loginStage === LoginStage.SignedIn &&
+      this.state.connection === ConnectionState.Disconnected && this.warmStarted) {
+      void this.releaseWarmCore();
     }
   }
 
-  /** 回到前台：长时任务保持运行；未连接时重新预热内核。 */
+  private currentConnectionState(): ConnectionState {
+    return this.state.connection;
+  }
+
+  /** 回到前台：长时任务保持运行；已连接时立即重新获取一次真实状态，未连接时校验预热扩展并重新预热。 */
   onAppForeground(): void {
     this.appInBackground = false;
+    if (this.state.connection === ConnectionState.Disconnected) {
+      this.retryAttempt = 0;
+    }
     this.tryReconnectIfNeeded();
-    if (this.state.loginStage === LoginStage.SignedIn &&
-      this.state.connection === ConnectionState.Disconnected) {
-      this.warmUpCore();
+    if (this.state.loginStage !== LoginStage.SignedIn) {
+      return;
+    }
+    if (this.state.connection === ConnectionState.Connected) {
+      void this.refreshOnForeground();
+      return;
+    }
+    if (this.state.connection === ConnectionState.Connecting && this.vpnActive) {
+      if (this.pollTimer < 0) {
+        this.startPolling(this.coreGeneration, 'vpn');
+      } else {
+        this.pollTick();
+      }
+      if (this.currentConnectionState() === ConnectionState.Connected) {
+        void this.refreshOnForeground();
+      }
+      return;
+    }
+    if (this.state.connection === ConnectionState.Disconnected) {
+      void this.ensureWarmAlive();
     }
   }
 
-  /** 全预热：提前拉起 VPN 扩展进程并预热内核（保持控制面在线与隧道会话，但不建 TUN）。 */
+  /** 已连接状态下回到前台：请求扩展内核立即刷新状态/延迟；扩展不可用时按掉线重连恢复。 */
+  private async refreshOnForeground(): Promise<void> {
+    const ctx = this.abilityContext;
+    if (ctx === undefined) {
+      return;
+    }
+    if (this.pollTimer < 0 && this.vpnActive) {
+      this.startPolling(this.coreGeneration, 'vpn');
+    }
+    const rpc = CoreRpc.getInstance();
+    try {
+      if (!rpc.isConnected()) {
+        await rpc.connect(ctx.filesDir);
+      }
+      const reply = await rpc.request('refresh', 3000);
+      if (reply !== 'OK') {
+        throw new Error('refresh failed');
+      }
+      this.warmStarted = true;
+      console.info('[YMesh] foreground refresh requested');
+    } catch (error) {
+      await rpc.close();
+      console.warn('[YMesh] foreground refresh failed, resetting connection');
+      this.warmStarted = false;
+      this.vpnActive = false;
+      this.coreGeneration++;
+      this.stopPolling();
+      this.stopBackgroundTask();
+      this.mutate((draft: MeshSnapshot): void => {
+        draft.connection = ConnectionState.Disconnected;
+        draft.connectionCached = false;
+        this.markSelfOfflineIn(draft);
+      });
+      this.retryAttempt = 0;
+      if (this.desiredConnected && this.state.autoReconnect) {
+        this.startConnection();
+      } else {
+        this.warmUpCore();
+      }
+    }
+  }
+
+  /** 校验预热扩展仍存活（可能被系统回收）；否则复位标志并重新拉起。 */
+  private async ensureWarmAlive(): Promise<void> {
+    if (this.state.loginStage !== LoginStage.SignedIn ||
+      this.state.connection !== ConnectionState.Disconnected ||
+      this.appInBackground || this.abilityContext === undefined) {
+      return;
+    }
+    if (!this.warmStarted) {
+      this.warmUpCore();
+      return;
+    }
+    const rpc = CoreRpc.getInstance();
+    try {
+      if (!rpc.isConnected()) {
+        await rpc.connect(this.abilityContext.filesDir);
+      }
+      const reply = await rpc.request('ping', 1500);
+      if (reply !== 'OK') {
+        throw new Error('bad ping');
+      }
+    } catch (error) {
+      await rpc.close();
+      this.warmStarted = false;
+      if (!this.appInBackground && this.state.connection === ConnectionState.Disconnected) {
+        this.warmUpCore();
+      }
+    }
+  }
+
+  /** 全预热：提前拉起 VPN 扩展进程并预热内核（空闲保持离线，挂载 TUN 后再上线，重连直接挂回）。 */
   private warmUpCore(): void {
     if (this.state.loginStage !== LoginStage.SignedIn || this.tunAddress.length === 0) {
       return;
@@ -374,22 +489,44 @@ export class MeshStore {
     }
     this.warmStarted = true;
     const ctx = this.abilityContext;
-    void VpnController.start(ctx, this.tunAddress).then((ok: boolean) => {
+    void VpnController.start(ctx).then((ok: boolean) => {
       if (!ok) {
         this.warmStarted = false;
       }
     });
   }
 
-  /** 释放预热扩展与内核（退后台、退出登录或预热失败回滚时调用）。 */
-  private releaseWarmCore(): void {
+  /**
+   * 释放预热扩展与内核：先让扩展执行 release（停稳内核并等待关闭完成），再停止扩展进程，
+   * 保证之后删密钥/写身份文件时不会被旧内核回写。
+   */
+  private async releaseWarmCore(): Promise<void> {
     this.warmStarted = false;
-    if (this.abilityContext === undefined) {
+    const ctx = this.abilityContext;
+    if (ctx === undefined) {
       return;
     }
-    const ctx = this.abilityContext;
-    void CoreRpc.getInstance().close();
-    void VpnController.stop(ctx);
+    const rpc = CoreRpc.getInstance();
+    let released = false;
+    try {
+      if (!rpc.isConnected()) {
+        await rpc.connect(ctx.filesDir);
+      }
+      const reply = await rpc.request('release', RELEASE_RPC_TIMEOUT_MS);
+      released = reply === 'OK';
+    } catch (error) {
+      released = false;
+    }
+    await rpc.close();
+    try {
+      await VpnController.stop(ctx);
+    } catch (error) {
+      // 忽略停止失败。
+    }
+    if (!released) {
+      // 无法确认扩展停稳时多留一点时间让 onDestroy 完成，降低密钥文件竞态窗口。
+      await this.wait(500);
+    }
   }
 
   /** 连接建立后立即申请长时任务，保证节点在后台也保持在线。 */
@@ -438,6 +575,8 @@ export class MeshStore {
     }
     this.networkTimer = setTimeout(() => {
       this.networkTimer = -1;
+      // 网络变化时重置重连退避，让恢复后的网络能及时重连。
+      this.retryAttempt = 0;
       this.tryReconnectIfNeeded();
     }, 900);
   }
@@ -488,12 +627,19 @@ export class MeshStore {
     }
   }
 
+  /** 指数退避重连：2.5s 起步、上限 30s、最多 8 次；用户操作或网络变化会重置计数。 */
   private scheduleRetry(): void {
     this.clearRetryTimer();
+    if (this.retryAttempt >= RETRY_MAX_ATTEMPTS) {
+      console.warn('[YMesh] auto reconnect attempts exhausted: ' + this.retryAttempt);
+      return;
+    }
+    const delay = Math.min(RETRY_BASE_MS * Math.pow(2, this.retryAttempt), RETRY_MAX_MS);
+    this.retryAttempt++;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = -1;
       this.tryReconnectIfNeeded();
-    }, 2500);
+    }, delay);
   }
 
   private tryReconnectIfNeeded(): void {
@@ -529,6 +675,7 @@ export class MeshStore {
     this.vpnActive = false;
     this.mutate((draft: MeshSnapshot): void => {
       draft.connection = ConnectionState.Disconnected;
+      draft.connectionCached = false;
       this.markSelfOfflineIn(draft);
     });
     this.showStoreToast($r('app.string.toast_vpn_start_failed'));
@@ -549,7 +696,7 @@ export class MeshStore {
         if (!rpc.isConnected()) {
           await rpc.connect(ctx.filesDir);
         }
-        const reply = await rpc.request('connect', 5000);
+        const reply = await rpc.request('connect', CONNECT_RPC_TIMEOUT_MS);
         if (reply === 'OK') {
           this.warmStarted = true;
           return true;
@@ -561,7 +708,7 @@ export class MeshStore {
       } catch (error) {
         await rpc.close();
         if (attempt % 10 === 0) {
-          await VpnController.start(ctx, this.tunAddress);
+          await VpnController.start(ctx);
         }
         await this.wait(120);
       }
@@ -593,7 +740,7 @@ export class MeshStore {
       }
     }
     console.warn('[YMesh] extension disconnect failed: ' + lastError);
-    this.releaseWarmCore();
+    await this.releaseWarmCore();
   }
 
   private stopPolling(): void {
@@ -605,12 +752,13 @@ export class MeshStore {
     this.pollMode = '';
   }
 
-  /** 授权页默认在应用内 Web 容器打开；需要时可回退到系统浏览器。 */
+  /** 仅打开官方 HTTPS 授权链接到系统浏览器，不在应用内嵌登录页。 */
   openAuthExternally(): void {
     const url = this.state.authUrl;
-    if (url.length === 0 || this.abilityContext === undefined) {
+    if (!isHttpsUrl(url) || this.abilityContext === undefined) {
       return;
     }
+    this.openedAuthUrl = url;
     try {
       this.abilityContext.openLink(url).catch((error: Error) => {
         console.warn('[YMesh] open auth url failed: ' + error.message);
@@ -634,17 +782,20 @@ export class MeshStore {
       const status = NativeCore.readStatusFile(this.abilityContext.filesDir);
       if (status.phase !== this.lastPhase) {
         this.lastPhase = status.phase;
-        console.info('[YMesh] vpn core phase=' + status.phase + ' error=' + status.error);
+        console.info('[YMesh] vpn core phase=' + status.phase + ' error=' + status.error + ' cached=' + status.cached);
       }
       if (status.phase === 'authorized') {
-        this.applyCoreStatus(runId, status);
+        if (status.cached) {
+          this.applyCachedStatus(runId, status);
+        } else {
+          this.applyCoreStatus(runId, status);
+        }
         return;
       }
       if (status.phase === 'authorizing') {
         this.stopPolling();
         this.vpnActive = false;
         this.coreGeneration++;
-        this.releaseWarmCore();
         void this.clearSessionAndSignOut('session_expired');
         return;
       }
@@ -653,10 +804,11 @@ export class MeshStore {
         this.stopPolling();
         this.vpnActive = false;
         this.coreGeneration++;
-        this.releaseWarmCore();
+        void this.releaseWarmCore();
         void this.saveString(KEY_LAST_ERROR, status.error);
         this.mutate((draft: MeshSnapshot): void => {
           draft.connection = ConnectionState.Disconnected;
+          draft.connectionCached = false;
           draft.loginError = code;
           this.markSelfOfflineIn(draft);
         });
@@ -684,10 +836,14 @@ export class MeshStore {
             draft.authUrl = status.authUrl;
           });
         }
+        // 授权链接到手后自动交给系统浏览器打开一次；之后由等待卡片上的按钮重新打开。
+        if (this.state.authUrl.length > 0 && this.state.authUrl !== this.openedAuthUrl) {
+          this.openAuthExternally();
+        }
         return;
       }
       if (status.phase === 'authorized') {
-        this.enterVpnAfterUiAuth(runId, 'browser', status);
+        void this.enterVpnAfterUiAuth(runId, 'browser', status);
         return;
       }
       if (status.phase === 'error') {
@@ -707,7 +863,7 @@ export class MeshStore {
     // session mode: UI-process core used for login fallback before handing over to the VPN extension
     if (status.phase === 'authorized') {
       const current = this.state.account;
-      this.enterVpnAfterUiAuth(runId, current !== null ? current.loginMethod : 'browser', status);
+      void this.enterVpnAfterUiAuth(runId, current !== null ? current.loginMethod : 'browser', status);
       return;
     }
     if (status.phase === 'authorizing') {
@@ -737,7 +893,9 @@ export class MeshStore {
     let signature = '';
     for (let i = 0; i < devices.length; i++) {
       const item = devices[i];
-      signature += item.id + '|' + item.name + '|' + item.ip + '|' + (item.online ? '1' : '0') + ';';
+      signature += item.id + '|' + item.name + '|' + item.ip + '|' + (item.online ? '1' : '0') + '|' +
+        (item.isSelf === true ? '1' : '0') + '|' + item.latencyMs + '|' + item.dnsName + '|' +
+        item.lastSeen + '|' + item.keyExpiry + ';';
     }
     return signature;
   }
@@ -847,14 +1005,36 @@ export class MeshStore {
     try {
       await this.prefs.put(KEY_DEVICE_CACHE_OWNER, loginName + '|' + tailnet);
       await this.prefs.put(KEY_DEVICE_CACHE, JSON.stringify(devices));
+      await this.prefs.put(KEY_DEVICE_CACHE_AT, Date.now());
       await this.prefs.flush();
     } catch (error) {
       console.warn('[YMesh] save device cache failed: ' + (error as Error).message);
     }
   }
 
-  private applyCoreStatus(runId: number, status: CoreStatus): void {
+  /**
+   * 预载缓存状态（cached=true）：只标记“本地会话已恢复、正在确认在线状态”，
+   * 不把缓存里的对端在线状态/设备列表当成真实结果展示，也不落盘会话。
+   */
+  private applyCachedStatus(runId: number, _status: CoreStatus): void {
     if (runId !== this.coreGeneration) {
+      return;
+    }
+    const connectionChanged = this.state.connection !== ConnectionState.Connecting &&
+      this.state.connection !== ConnectionState.Connected;
+    if (!connectionChanged && this.state.connectionCached) {
+      return;
+    }
+    this.mutate((draft: MeshSnapshot): void => {
+      if (connectionChanged) {
+        draft.connection = ConnectionState.Connecting;
+      }
+      draft.connectionCached = true;
+    });
+  }
+
+  private applyCoreStatus(runId: number, status: CoreStatus): void {
+    if (runId !== this.coreGeneration || status.cached) {
       return;
     }
     const devices = this.mapCoreDevices(status);
@@ -869,10 +1049,13 @@ export class MeshStore {
       current.avatarUrl !== avatarUrl || current.tailnet !== tailnet;
     const connectionChanged = this.state.connection !== ConnectionState.Connected;
     if (!devicesChanged && !accountChanged && !connectionChanged) {
+      this.retryAttempt = 0;
       return;
     }
+    this.retryAttempt = 0;
     this.mutate((draft: MeshSnapshot): void => {
       draft.connection = ConnectionState.Connected;
+      draft.connectionCached = false;
       if (accountChanged && draft.account !== null) {
         draft.account = {
           loginName: loginName,
@@ -897,12 +1080,13 @@ export class MeshStore {
       void this.saveString(KEY_TUN_ADDRESS, this.tunAddress);
     }
     if (connectionChanged) {
+      console.info('[YMesh] connection confirmed');
       this.ensureBackgroundTask();
     }
   }
 
-  /** UI 进程内核完成授权后：保存会话，把内核交给 VPN 扩展进程（TUN 模式）接管。 */
-  private enterVpnAfterUiAuth(runId: number, method: string, status: CoreStatus): void {
+  /** UI 进程内核完成授权后：保存会话，停稳 UI 内核，把数据面交给 VPN 扩展进程（TUN 模式）接管。 */
+  private async enterVpnAfterUiAuth(runId: number, method: string, status: CoreStatus): Promise<void> {
     if (runId !== this.coreGeneration) {
       return;
     }
@@ -931,25 +1115,28 @@ export class MeshStore {
     this.mutate((draft: MeshSnapshot): void => {
       draft.loginStage = LoginStage.SignedIn;
       draft.connection = ConnectionState.Connecting;
+      draft.connectionCached = false;
       draft.account = account;
       draft.devices = devices;
       draft.authUrl = '';
       draft.loginError = '';
-      draft.previewMode = false;
     });
     void this.saveSession(account);
     if (devices.length > 0) {
       void this.saveDeviceCache(loginName, tailnet, devices);
     }
     this.stopPolling();
-    NativeCore.stop();
     const handoffId = ++this.coreGeneration;
+    // 等待 UI 内核优雅关闭完成后再让扩展进程读取同一份密钥文件，避免跨进程密钥竞态。
+    this.openedAuthUrl = '';
+    NativeCore.stopAndWait();
+    await CoreRpc.getInstance().close();
     setTimeout(() => {
       if (handoffId !== this.coreGeneration) {
         return;
       }
       this.startVpnSession();
-    }, 350);
+    }, 150);
   }
 
   // ---------- 登录 ----------
@@ -993,7 +1180,7 @@ export class MeshStore {
     if (trimmed.length === 0) {
       return { ok: false, message: 'empty' };
     }
-    if (!trimmed.startsWith('tskey-')) {
+    if (!trimmed.startsWith('tskey-auth-')) {
       return { ok: false, message: 'format' };
     }
     if (this.abilityContext === undefined) {
@@ -1011,7 +1198,7 @@ export class MeshStore {
       }
       const status = NativeCore.status();
       if (status.phase === 'authorized') {
-        this.enterVpnAfterUiAuth(runId, 'authkey', status);
+        void this.enterVpnAfterUiAuth(runId, 'authkey', status);
         return { ok: true, message: '' };
       }
       if (status.phase === 'error') {
@@ -1036,11 +1223,12 @@ export class MeshStore {
   async signOut(): Promise<void> {
     this.desiredConnected = false;
     this.clearRetryTimer();
+    this.retryAttempt = 0;
     this.coreGeneration++;
     this.stopPolling();
     this.stopBackgroundTask();
     this.vpnActive = false;
-    this.releaseWarmCore();
+    await this.releaseWarmCore();
     if (this.abilityContext !== undefined) {
       NativeCore.logout(this.abilityContext.filesDir);
     } else {
@@ -1048,11 +1236,13 @@ export class MeshStore {
     }
     await this.clearSession();
     this.tunAddress = '';
+    this.openedAuthUrl = '';
     void this.saveString(KEY_TUN_ADDRESS, '');
     this.mutate((draft: MeshSnapshot): void => {
       draft.loginStage = LoginStage.SignedOut;
       draft.connection = ConnectionState.Disconnected;
       draft.account = null;
+      draft.connectionCached = false;
       draft.devices = [];
       draft.authUrl = '';
       draft.loginError = '';
@@ -1062,20 +1252,23 @@ export class MeshStore {
   private async clearSessionAndSignOut(errorCode: string): Promise<void> {
     this.desiredConnected = false;
     this.clearRetryTimer();
+    this.retryAttempt = 0;
     this.stopBackgroundTask();
     this.stopPolling();
     this.vpnActive = false;
-    this.releaseWarmCore();
+    await this.releaseWarmCore();
     if (this.abilityContext !== undefined) {
       NativeCore.logout(this.abilityContext.filesDir);
     }
     await this.clearSession();
     this.tunAddress = '';
+    this.openedAuthUrl = '';
     void this.saveString(KEY_TUN_ADDRESS, '');
     this.mutate((draft: MeshSnapshot): void => {
       draft.loginStage = LoginStage.SignedOut;
       draft.connection = ConnectionState.Disconnected;
       draft.account = null;
+      draft.connectionCached = false;
       draft.devices = [];
       draft.authUrl = '';
       draft.loginError = errorCode;
@@ -1098,6 +1291,7 @@ export class MeshStore {
     this.clearRetryTimer();
     this.mutate((draft: MeshSnapshot): void => {
       draft.connection = ConnectionState.Connecting;
+      draft.connectionCached = false;
       draft.loginError = '';
     });
     if (this.tunAddress.length > 0) {
@@ -1111,6 +1305,7 @@ export class MeshStore {
   private disconnectCore(): void {
     this.desiredConnected = false;
     this.clearRetryTimer();
+    this.retryAttempt = 0;
     this.coreGeneration++;
     this.stopPolling();
     this.stopBackgroundTask();
@@ -1124,11 +1319,12 @@ export class MeshStore {
     if (this.state.connection !== ConnectionState.Disconnected) {
       this.mutate((draft: MeshSnapshot): void => {
         draft.connection = ConnectionState.Disconnected;
+        draft.connectionCached = false;
         this.markSelfOfflineIn(draft);
       });
     }
     if (this.appInBackground) {
-      this.releaseWarmCore();
+      void this.releaseWarmCore();
     }
   }
 
@@ -1140,6 +1336,7 @@ export class MeshStore {
       this.disconnectCore();
       return;
     }
+    this.retryAttempt = 0;
     this.startConnection();
   }
 
@@ -1159,6 +1356,9 @@ export class MeshStore {
     this.mutate((draft: MeshSnapshot): void => {
       draft.autoReconnect = enabled;
     });
+    if (!enabled) {
+      this.clearRetryTimer();
+    }
     void this.saveBool(KEY_AUTO_RECONNECT, enabled);
   }
 
@@ -1235,7 +1435,8 @@ export class MeshStore {
             online: item.online,
             latencyMs: item.latencyMs,
             lastSeen: item.online ? nowLabel : '—',
-            keyExpiry: item.keyExpiry
+            keyExpiry: item.keyExpiry,
+            isSelf: item.isSelf === true
           });
         }
         draft.devices = updated;
@@ -1254,6 +1455,8 @@ export class MeshStore {
     await this.saveString(KEY_API_CLIENT_ID, id);
     if (secret.length > 0) {
       const stored = await saveApiSecret(secret);
+      // 资产库不可用时降级把 Secret 保存在应用私有 preferences（沙箱内），保证设备管理仍可用；
+      // 这是有意的取舍：下次保存/迁移成功后会清空明文副本。
       await this.saveString(KEY_API_CLIENT_SECRET, stored ? '' : secret);
     } else {
       await removeApiSecret();
@@ -1271,11 +1474,46 @@ export class MeshStore {
     return NativeCore.backupIdentity(this.abilityContext.filesDir);
   }
 
-  restoreIdentity(): boolean {
-    if (this.abilityContext === undefined) {
+  /**
+   * 恢复节点身份：先停稳扩展/内核再写入，成功后清除旧账号状态、设备缓存与 TUN 地址；
+   * 原本已登录时用恢复后的身份重新走一次 session 连接刷新账号与设备。
+   */
+  async restoreIdentity(): Promise<boolean> {
+    const ctx = this.abilityContext;
+    if (ctx === undefined) {
       return false;
     }
-    return NativeCore.restoreIdentity(this.abilityContext.filesDir);
+    const wasSignedIn = this.state.loginStage === LoginStage.SignedIn;
+    this.desiredConnected = false;
+    this.clearRetryTimer();
+    this.retryAttempt = 0;
+    this.coreGeneration++;
+    this.stopPolling();
+    this.vpnActive = false;
+    await this.releaseWarmCore();
+    const ok = NativeCore.restoreIdentity(ctx.filesDir);
+    if (!ok) {
+      if (wasSignedIn) {
+        this.warmUpCore();
+      }
+      return false;
+    }
+    await this.clearCachedAccountData();
+    this.tunAddress = '';
+    this.openedAuthUrl = '';
+    this.mutate((draft: MeshSnapshot): void => {
+      draft.loginStage = wasSignedIn ? LoginStage.SignedIn : LoginStage.SignedOut;
+      draft.connection = ConnectionState.Disconnected;
+      draft.connectionCached = false;
+      draft.account = null;
+      draft.devices = [];
+      draft.authUrl = '';
+      draft.loginError = '';
+    });
+    if (wasSignedIn) {
+      this.startConnection();
+    }
+    return true;
   }
 
   async clearApiCredentials(): Promise<void> {
@@ -1289,14 +1527,20 @@ export class MeshStore {
     });
   }
 
-  /** 删除设备：需要 OAuth client（devices:core）。返回 ok / no_credentials / failed。 */
+  /** 删除设备：需要 OAuth client（devices:core）。返回 ok / no_credentials / self / failed。 */
   async deleteDevice(deviceId: string): Promise<string> {
     if (this.apiClientId.length === 0 || this.apiClientSecret.length === 0) {
       return 'no_credentials';
     }
-    const ok = await TailscaleApi.deleteDevice(this.apiClientId, this.apiClientSecret, deviceId);
-    if (!ok) {
-      return 'failed';
+    for (let i = 0; i < this.state.devices.length; i++) {
+      const d = this.state.devices[i];
+      if (d.id === deviceId && d.isSelf === true) {
+        return 'self';
+      }
+    }
+    const result = await TailscaleApi.deleteDevice(this.apiClientId, this.apiClientSecret, deviceId);
+    if (result !== 'ok') {
+      return result;
     }
     this.mutate((draft: MeshSnapshot): void => {
       const kept: MeshDevice[] = [];
@@ -1368,9 +1612,30 @@ export class MeshStore {
       await this.prefs.put(KEY_SESSION_REAL, false);
       await this.prefs.put(KEY_DEVICE_CACHE, '');
       await this.prefs.put(KEY_DEVICE_CACHE_OWNER, '');
+      await this.prefs.put(KEY_DEVICE_CACHE_AT, 0);
       await this.prefs.flush();
     } catch (error) {
       console.warn('[YMesh] clear session failed: ' + (error as Error).message);
+    }
+  }
+
+  /** 恢复身份后清除账号字段与设备缓存，等待新身份的 session 连接重新填充。 */
+  private async clearCachedAccountData(): Promise<void> {
+    if (this.prefs === undefined) {
+      return;
+    }
+    try {
+      await this.prefs.put(KEY_LOGIN_NAME, '');
+      await this.prefs.put(KEY_DISPLAY_NAME, '');
+      await this.prefs.put(KEY_AVATAR_URL, '');
+      await this.prefs.put(KEY_TAILNET, '');
+      await this.prefs.put(KEY_DEVICE_CACHE, '');
+      await this.prefs.put(KEY_DEVICE_CACHE_OWNER, '');
+      await this.prefs.put(KEY_DEVICE_CACHE_AT, 0);
+      await this.prefs.put(KEY_TUN_ADDRESS, '');
+      await this.prefs.flush();
+    } catch (error) {
+      console.warn('[YMesh] clear account cache failed: ' + (error as Error).message);
     }
   }
 }

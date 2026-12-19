@@ -12,7 +12,7 @@ import {
 import { localized } from '../common/I18n';
 import { PAGE_BOTTOM_GAP, PAGE_MAX_WIDTH, TITLE_ROW_HEIGHT } from '../common/Metrics';
 import { dialogMaterial, dialogWidth, showAppToast, showConfirmDialog, showInfoDialog } from '../common/Popup';
-import { ConnectionState, initialSnapshot, MeshSnapshot } from '../engine/MeshTypes';
+import { ConnectionState, initialSnapshot, LoginStage, MeshSnapshot } from '../engine/MeshTypes';
 import { MeshStore } from '../engine/MeshStore';
 
 interface ChoiceOption {
@@ -118,7 +118,7 @@ struct SectionTitleView {
 @Component
 struct InfoCardRow {
   label: Resource = $r('app.string.settings_engine_status');
-  @Prop value: Resource = $r('app.string.core_preview_value', 'tailscale-rs');
+  @Prop value: Resource = $r('app.string.value_plain', 'tailscale-rs');
 
   build() {
     Row({ space: 12 }) {
@@ -170,10 +170,6 @@ export struct SettingsPage {
 
   private headerHeight(): number {
     return this.safeTop + TITLE_ROW_HEIGHT;
-  }
-
-  private t(res: Resource, a?: string | number, b?: string | number): string {
-    return localized(this.getUIContext(), res, a, b);
   }
 
   private accountName(): string {
@@ -263,6 +259,8 @@ export struct SettingsPage {
     this.apiDialogId = -1;
     this.apiDialogOpen = false;
     this.apiSubmitting = false;
+    this.apiClientIdInput = '';
+    this.apiClientSecretInput = '';
     if (id >= 0) {
       try {
         this.getUIContext().getPromptAction().closeCustomDialog(id);
@@ -273,6 +271,16 @@ export struct SettingsPage {
   }
 
   private async clearApiCredentials(): Promise<void> {
+    const confirmed = await showConfirmDialog(this.getUIContext(), {
+      title: $r('app.string.settings_api_clear_confirm_title'),
+      message: $r('app.string.settings_api_clear_confirm_message'),
+      cancelText: $r('app.string.common_cancel'),
+      confirmText: $r('app.string.settings_api_clear'),
+      confirmColor: $r('app.color.danger')
+    });
+    if (!confirmed) {
+      return;
+    }
     await this.store.clearApiCredentials();
     this.apiClientIdInput = '';
     this.apiClientSecretInput = '';
@@ -295,20 +303,53 @@ export struct SettingsPage {
       await this.store.setApiCredentials(clientId, secret);
       this.closeApiDialog();
       showAppToast(this.getUIContext(), $r('app.string.toast_api_saved'));
+    } catch (error) {
+      showAppToast(this.getUIContext(), $r('app.string.toast_api_save_failed'));
     } finally {
       this.apiSubmitting = false;
     }
   }
 
   private coreValue(): Resource {
-    if (this.snapshot.previewMode) {
-      return $r('app.string.core_preview_value', this.snapshot.coreLabel);
-    }
     return $r('app.string.value_plain', this.snapshot.coreLabel);
   }
 
   private currentChoice(kind: string): string {
     return kind === 'appearance' ? this.snapshot.appearance : this.snapshot.language;
+  }
+
+  private async confirmBackupIdentity(): Promise<void> {
+    const confirmed = await showConfirmDialog(this.getUIContext(), {
+      title: $r('app.string.settings_identity_backup_confirm_title'),
+      message: $r('app.string.settings_identity_backup_confirm_message'),
+      cancelText: $r('app.string.common_cancel'),
+      confirmText: $r('app.string.settings_identity_backup'),
+      confirmColor: $r('app.color.brand_signal')
+    });
+    if (!confirmed) {
+      return;
+    }
+    const ok = this.store.backupIdentity();
+    showAppToast(this.getUIContext(), $r(ok ? 'app.string.toast_identity_backup_ok' : 'app.string.toast_identity_backup_fail'));
+  }
+
+  private async confirmRestoreIdentity(): Promise<void> {
+    if (this.snapshot.connection !== ConnectionState.Disconnected) {
+      showAppToast(this.getUIContext(), $r('app.string.toast_identity_restore_disconnect'));
+      return;
+    }
+    const confirmed = await showConfirmDialog(this.getUIContext(), {
+      title: $r('app.string.settings_identity_restore_confirm_title'),
+      message: $r('app.string.settings_identity_restore_confirm_message'),
+      cancelText: $r('app.string.common_cancel'),
+      confirmText: $r('app.string.settings_identity_restore'),
+      confirmColor: $r('app.color.danger')
+    });
+    if (!confirmed) {
+      return;
+    }
+    const ok = await this.store.restoreIdentity();
+    showAppToast(this.getUIContext(), $r(ok ? 'app.string.toast_identity_restore_ok' : 'app.string.toast_identity_restore_fail'));
   }
 
   private async confirmSignOut(): Promise<void> {
@@ -475,14 +516,6 @@ export struct SettingsPage {
       .borderRadius(16)
       .clip(true)
 
-      if (this.snapshot.previewMode) {
-        Text($r('app.string.settings_preview_note'))
-          .fontSize(11.5)
-          .lineHeight(17)
-          .fontColor($r('app.color.text_muted'))
-          .width('100%')
-          .padding({ left: 4, right: 4 })
-      }
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 20 })
@@ -496,8 +529,8 @@ export struct SettingsPage {
       Column() {
         InfoCardRow({
           label: $r('app.string.settings_engine_status'),
-          value: this.snapshot.previewMode ?
-          $r('app.string.settings_engine_preview') : $r('app.string.settings_engine_running')
+          value: this.snapshot.loginStage === LoginStage.SignedIn ?
+          $r('app.string.settings_engine_running') : $r('app.string.settings_engine_stopped')
         })
         Divider()
           .color($r('app.color.hairline'))
@@ -562,8 +595,7 @@ export struct SettingsPage {
         .padding({ left: 14, right: 12 })
         .alignItems(VerticalAlign.Center)
         .onClick(() => {
-          const ok = this.store.backupIdentity();
-          showAppToast(this.getUIContext(), $r(ok ? 'app.string.toast_identity_backup_ok' : 'app.string.toast_identity_backup_fail'));
+          void this.confirmBackupIdentity();
         })
         .accessibilityGroup(true)
         .accessibilityText($r('app.string.settings_identity_backup'))
@@ -585,12 +617,7 @@ export struct SettingsPage {
         .padding({ left: 14, right: 12 })
         .alignItems(VerticalAlign.Center)
         .onClick(() => {
-          if (this.snapshot.connection !== ConnectionState.Disconnected) {
-            showAppToast(this.getUIContext(), $r('app.string.toast_identity_restore_disconnect'));
-            return;
-          }
-          const ok = this.store.restoreIdentity();
-          showAppToast(this.getUIContext(), $r(ok ? 'app.string.toast_identity_restore_ok' : 'app.string.toast_identity_restore_fail'));
+          void this.confirmRestoreIdentity();
         })
         .accessibilityGroup(true)
         .accessibilityText($r('app.string.settings_identity_restore'))
@@ -830,14 +857,7 @@ export struct AboutPage {
   }
 
   private coreValue(): Resource {
-    if (this.snapshot.previewMode) {
-      return $r('app.string.core_preview_value', this.snapshot.coreLabel);
-    }
     return $r('app.string.value_plain', this.snapshot.coreLabel);
-  }
-
-  private t(res: Resource, a?: string | number, b?: string | number): string {
-    return localized(this.getUIContext(), res, a, b);
   }
 
   private linkA11y(label: Resource, hint: string): string {
@@ -996,31 +1016,15 @@ export struct AboutPage {
         .width('100%')
         .color($r('app.color.hairline'))
 
-      Row({ space: 12 }) {
-        Button($r('app.string.common_close'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .layoutWeight(1)
-          .height(46)
-          .fontSize(16)
-          .fontColor($r('app.color.text_secondary'))
-          .onClick(() => {
-            this.closeNotices();
-          })
-        Divider()
-          .vertical(true)
-          .height(20)
-          .color($r('app.color.hairline'))
-          .hitTestBehavior(HitTestMode.None)
-        Button($r('app.string.common_confirm'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .layoutWeight(1)
-          .height(46)
-          .fontSize(16)
-          .fontColor($r('app.color.brand_soft_text'))
-          .onClick(() => {
-            this.closeNotices();
-          })
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
+      Button($r('app.string.common_close'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+        .width('100%')
+        .height(46)
+        .fontSize(16)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.brand_soft_text'))
+        .onClick(() => {
+          this.closeNotices();
+        })
     }
     .width('100%')
     .padding({ top: 22, bottom: 18, left: 22, right: 22 })

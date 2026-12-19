@@ -1,69 +1,25 @@
 <script setup>
 import IconBase from './IconBase.vue'
-import { NOTICES, ROADMAP, SCOPE_IN, SCOPE_OUT } from '../data/content.js'
+import { releaseStatus } from '../data/content.js'
+const features = [
+  { title: '连接已有的私人网络', text: '在浏览器里授权，或用管理员给的加入密钥。' },
+  { title: '找设备、查地址', text: '看哪些设备在线，打开详情查看地址，并可复制地址。' },
+  { title: '选择是否自动重连', text: '设置里可调整重连和后台连接；效果取决于系统和网络。' },
+]
+const limits = [
+  ['不代替文件或远程桌面应用。','Does not replace file or remote desktop apps.'],
+  ['不会让普通上网流量走家里的网络。','Does not send regular internet traffic through your home network.'],
+  ['不能与另一个系统 VPN 同时开启。','Cannot run alongside another system VPN.'],
+]
 </script>
-
 <template>
   <section id="scope" class="section scope">
     <div class="container">
-      <div class="section-head">
-        <span class="section-head__index"><i aria-hidden="true"></i>04 / 边界与路线</span>
-        <span class="section-head__kicker mono">WHAT IT IS · WHAT IT IS NOT</span>
-      </div>
-
-      <div class="scope__intro">
-        <h2 class="display">先把设备连好，<br />其余的<em>跟着上游走</em>。</h2>
-        <p class="scope__lead">这是一项个人开源的长期工程，不是两周速成的验证 demo，也不是另一个 Tailscale 核心引擎。第一版只做能让自己的设备互相抵达的最小范围。</p>
-      </div>
-
+      <div class="section-head"><span class="section-head__index"><i aria-hidden="true"></i>03 / 现在能用吗</span></div>
+      <div class="scope__intro"><h2 class="display">还在开发，<br /><em>暂未开放下载。</em></h2><p class="scope__lead">鸿蒙开发版已接入连接和设备列表。网络稳定性和更多设备还在测试，不建议用于生产或敏感用途。</p></div>
       <div class="scope-grid">
-        <div class="scope-card scope-card--in">
-          <div class="scope-card__head">
-            <span class="scope-card__label mono">MVP · 第一版做这些</span>
-            <h3>最小、但完整的第一版。</h3>
-            <span class="scope-card__badge">{{ SCOPE_IN.length }} 项基础能力</span>
-          </div>
-          <ul class="check-list">
-            <li v-for="item in SCOPE_IN" :key="item.title">
-              <span class="check-icon"><IconBase name="check" /></span>
-              <div><strong>{{ item.title }}</strong><span>{{ item.text }}</span></div>
-            </li>
-          </ul>
-        </div>
-
-        <div class="scope-card scope-card--out">
-          <div class="scope-card__head">
-            <span class="scope-card__label mono">NOT IN V1 · 第一版不做</span>
-            <h3>不做的，也写清楚。</h3>
-            <span class="scope-card__badge scope-card__badge--dark">边界即承诺</span>
-          </div>
-          <ul class="minus-list">
-            <li v-for="item in SCOPE_OUT" :key="item.title"><span>{{ item.title }}</span><em>{{ item.tag }}</em></li>
-          </ul>
-          <p class="scope-card__foot">能提给官方 tailscale-rs 的功能尽量提 PR；只有鸿蒙端才有意义的东西，才留在 YMesh。</p>
-        </div>
-      </div>
-
-      <div class="roadmap-wrap">
-        <div class="roadmap-head"><h3>从骨架到真机，一步一步来。</h3><span class="mono">ROADMAP · 5 PHASES</span></div>
-        <ol class="roadmap">
-          <li v-for="step in ROADMAP" :key="step.title" class="roadmap__step" :class="step.state">
-            <span class="roadmap__dot" aria-hidden="true"></span>
-            <span class="roadmap__phase mono">{{ step.phase }}</span>
-            <h4>{{ step.title }}</h4>
-            <p>{{ step.text }}</p>
-          </li>
-        </ol>
-      </div>
-
-      <div class="notice">
-        <div class="notice__head">
-          <div class="notice__title"><span class="notice__icon"><IconBase name="info" /></span><h3>使用前须知</h3></div>
-          <span class="notice__tag mono">BEFORE YOU TRY</span>
-        </div>
-        <div class="notice__grid">
-          <div v-for="item in NOTICES" :key="item.title"><h4>{{ item.title }}</h4><p>{{ item.text }}</p></div>
-        </div>
+        <div class="scope-card scope-card--in"><div class="scope-card__head"><h3>目前已有</h3></div><ul class="check-list"><li v-for="item in features" :key="item.title[0]"><span class="check-icon"><IconBase name="check" /></span><div><strong>{{ item.title }}</strong><span>{{ item.text }}</span></div></li></ul></div>
+        <div class="scope-card scope-card--out"><div class="scope-card__head"><h3>使用前要知道</h3></div><ul class="minus-list"><li v-for="item in limits" :key="item[0]"><span>{{ item }}</span></li></ul><p class="scope-card__foot">{{ releaseStatus() }} <a href="#faq">查看常见问题</a></p></div>
       </div>
     </div>
   </section>

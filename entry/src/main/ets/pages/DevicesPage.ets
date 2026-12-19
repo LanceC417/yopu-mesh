@@ -103,6 +103,9 @@ export struct DevicesPage {
       return $r('app.string.state_connected_detail');
     }
     if (this.snapshot.connection === ConnectionState.Connecting) {
+      if (this.snapshot.connectionCached) {
+        return $r('app.string.state_connecting_confirming');
+      }
       return $r('app.string.state_connecting_detail');
     }
     return $r('app.string.state_disconnected_detail');
@@ -173,12 +176,23 @@ export struct DevicesPage {
     return account !== null ? account.loginName : localized(this.getUIContext(), $r('app.string.settings_not_signed_in'));
   }
 
-  private accountInitial(): string {
-    const name = this.accountName();
-    return name.length > 0 ? name.substring(0, 1).toUpperCase() : 'Y';
+  /** 顶栏标题：Tailscale 用户名（邮箱），过长省略，不挤压右侧设置按钮。 */
+  /** 断开连接只让本机离线；其他设备保留最近一次从控制面拿到的真实状态与延迟。 */
+  private deviceStatusText(device: MeshDevice): Resource {
+    return device.online ? $r('app.string.device_online') : $r('app.string.device_offline');
   }
 
-  /** 顶栏标题：Tailscale 用户名（邮箱），过长省略，不挤压右侧设置按钮。 */
+  private deviceShowsOnline(device: MeshDevice): boolean {
+    return device.online;
+  }
+
+  private deviceLatencyText(device: MeshDevice): string {
+    if (!device.online || device.latencyMs < 0) {
+      return '—';
+    }
+    return device.latencyMs + ' ms';
+  }
+
   private accountTitle(): string {
     const account = this.snapshot.account;
     if (account === null) {
@@ -196,9 +210,12 @@ export struct DevicesPage {
 
   private async confirmDeleteDevice(device: MeshDevice): Promise<void> {
     const ui = this.getUIContext();
+    if (device.isSelf === true) {
+      return;
+    }
     const confirmed = await showConfirmDialog(ui, {
       title: $r('app.string.delete_device_title'),
-      message: $r('app.string.delete_device_message'),
+      message: $r('app.string.delete_device_message_named', device.name, device.ip),
       cancelText: $r('app.string.common_cancel'),
       confirmText: $r('app.string.delete_device'),
       confirmColor: $r('app.color.danger')
@@ -214,6 +231,14 @@ export struct DevicesPage {
     }
     if (result === 'no_credentials') {
       showAppToast(ui, $r('app.string.toast_api_not_configured'));
+      return;
+    }
+    if (result === 'unauthorized' || result === 'forbidden') {
+      showAppToast(ui, $r('app.string.toast_delete_unauthorized'));
+      return;
+    }
+    if (result === 'network') {
+      showAppToast(ui, $r('app.string.toast_delete_network'));
       return;
     }
     showAppToast(ui, $r('app.string.toast_delete_failed'));
@@ -500,20 +525,6 @@ export struct DevicesPage {
       .borderRadius(18)
       .border({ width: 1, color: this.stateBorderColor() })
       .linearGradient({ angle: 135, colors: this.stateGradient() })
-
-      if (this.snapshot.previewMode) {
-        Row({ space: 6 }) {
-          SymbolGlyph($r('sys.symbol.info_circle_fill'))
-            .fontSize(12)
-            .fontColor([$r('app.color.text_muted')])
-          Text($r('app.string.preview_banner'))
-            .fontSize(11.5)
-            .fontColor($r('app.color.text_muted'))
-        }
-        .margin({ top: 10 })
-        .padding({ left: 2 })
-        .alignItems(VerticalAlign.Center)
-      }
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: this.headerHeight() + 8 })
@@ -548,7 +559,7 @@ export struct DevicesPage {
           Row() {
             SymbolGlyph(this.deviceIcon(device.kind))
               .fontSize(17)
-              .fontColor([device.online ? $r('app.color.text_primary') : $r('app.color.text_muted')])
+              .fontColor([this.deviceShowsOnline(device) ? $r('app.color.text_primary') : $r('app.color.text_muted')])
           }
           .width(34)
           .height(34)
@@ -562,7 +573,7 @@ export struct DevicesPage {
               Text(device.name)
                 .fontSize(15)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(device.online ? $r('app.color.text_primary') : $r('app.color.text_secondary'))
+                .fontColor(this.deviceShowsOnline(device) ? $r('app.color.text_primary') : $r('app.color.text_secondary'))
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .flexShrink(1)
@@ -593,13 +604,13 @@ export struct DevicesPage {
                 .width(5)
                 .height(5)
                 .borderRadius(3)
-                .backgroundColor(device.online ? $r('app.color.brand_signal') : $r('app.color.dot_offline'))
-              Text(device.online ? $r('app.string.device_online') : $r('app.string.device_offline'))
+                .backgroundColor(this.deviceShowsOnline(device) ? $r('app.color.brand_signal') : $r('app.color.dot_offline'))
+              Text(this.deviceStatusText(device))
                 .fontSize(11)
-                .fontColor(device.online ? $r('app.color.brand_soft_text') : $r('app.color.text_muted'))
+                .fontColor(this.deviceShowsOnline(device) ? $r('app.color.brand_soft_text') : $r('app.color.text_muted'))
             }
             .alignItems(VerticalAlign.Center)
-            Text(device.online && device.latencyMs >= 0 ? device.latencyMs + ' ms' : '—')
+            Text(this.deviceLatencyText(device))
               .fontSize(10.5)
               .fontColor($r('app.color.text_muted'))
           }
@@ -787,11 +798,11 @@ export struct DevicesPage {
             .width(6)
             .height(6)
             .borderRadius(3)
-            .backgroundColor(device.online ? $r('app.color.brand_signal') : $r('app.color.dot_offline'))
-          Text(device.online ? $r('app.string.device_online') : $r('app.string.device_offline'))
+            .backgroundColor(this.deviceShowsOnline(device) ? $r('app.color.brand_signal') : $r('app.color.dot_offline'))
+          Text(this.deviceStatusText(device))
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
-            .fontColor(device.online ? $r('app.color.brand_soft_text') : $r('app.color.text_muted'))
+            .fontColor(this.deviceShowsOnline(device) ? $r('app.color.brand_soft_text') : $r('app.color.text_muted'))
           if (device.isSelf === true) {
             Text($r('app.string.device_this'))
               .fontSize(11)
@@ -804,8 +815,8 @@ export struct DevicesPage {
         }
         .padding({ left: 10, right: 12, top: 5, bottom: 5 })
         .borderRadius(14)
-        .backgroundColor(device.online ? $r('app.color.brand_tint_bg') : $r('app.color.icon_bg'))
-        .border({ width: 1, color: device.online ? $r('app.color.brand_tint_border') : $r('app.color.card_border') })
+        .backgroundColor(this.deviceShowsOnline(device) ? $r('app.color.brand_tint_bg') : $r('app.color.icon_bg'))
+        .border({ width: 1, color: this.deviceShowsOnline(device) ? $r('app.color.brand_tint_border') : $r('app.color.card_border') })
         .alignItems(VerticalAlign.Center)
       }
       .width('100%')
@@ -868,7 +879,7 @@ export struct DevicesPage {
           .color($r('app.color.hairline'))
           .margin({ left: 14, right: 14 })
 
-        DetailInfoRowView({ label: $r('app.string.detail_latency'), value: device.online && device.latencyMs >= 0 ? device.latencyMs + ' ms' : '—' })
+        DetailInfoRowView({ label: $r('app.string.detail_latency'), value: this.deviceLatencyText(device) })
 
         Divider()
           .color($r('app.color.hairline'))
@@ -897,7 +908,7 @@ export struct DevicesPage {
       Column({ space: 16 }) {
         if (this.currentDevice() !== null) {
           this.DetailBody(this.currentDevice() as MeshDevice)
-          if (!(this.currentDevice() as MeshDevice).online) {
+          if (!(this.currentDevice() as MeshDevice).online && (this.currentDevice() as MeshDevice).isSelf !== true) {
             Button($r('app.string.delete_device'), { type: ButtonType.Capsule })
               .width('100%')
               .height(46)

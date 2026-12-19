@@ -70,23 +70,23 @@
     },
     {
       "name": "login_waiting_title",
-      "value": "正在连接 Tailscale…"
+      "value": "等待浏览器授权"
     },
     {
       "name": "login_waiting_body",
-      "value": "正在从协调服务器获取授权链接，获取后会在应用内打开登录页。"
+      "value": "已在系统浏览器中打开 Tailscale 登录页，完成授权后会自动返回应用；若浏览器未打开，请点下方按钮。"
     },
     {
       "name": "login_waiting_preview",
-      "value": "首次授权需要登录 Tailscale 账号；完成后会自动返回。"
+      "value": "登录在 Tailscale 官方页面完成，本应用不会读取你的账号密码。"
     },
     {
       "name": "login_authkey_desc",
-      "value": "在 Tailscale 管理台创建 auth key 后粘贴到下方，仅保存在本机。"
+      "value": "在 Tailscale 管理台创建 auth key 后粘贴到下方，只提交给 Tailscale 协调服务器完成本次登录。"
     },
     {
       "name": "login_authkey_preview",
-      "value": "auth key 将直接提交给 Tailscale 协调服务器用于本次登录，不会保存在本机。"
+      "value": "auth key 不会保存到本机；建议使用一次性或短有效期、最小权限的 auth key，用完后到管理台清理。"
     },
     {
       "name": "login_err_empty",
@@ -94,7 +94,7 @@
     },
     {
       "name": "login_err_format",
-      "value": "auth key 格式不正确，应以 tskey- 开头"
+      "value": "auth key 格式不正确，应以 tskey-auth- 开头"
     },
     {
       "name": "login_err_failed",
@@ -113,16 +113,8 @@
       "value": "登录已失效，请重新登录"
     },
     {
-      "name": "login_web_title",
-      "value": "登录 Tailscale"
-    },
-    {
-      "name": "login_web_hint",
-      "value": "完成登录后自动返回应用"
-    },
-    {
       "name": "login_web_external",
-      "value": "浏览器打开"
+      "value": "重新打开浏览器"
     },
     {
       "name": "login_err_dialog",
@@ -130,7 +122,7 @@
     },
     {
       "name": "login_preview_footer",
-      "value": "实验性内核 tailscale-rs · 登录凭据仅保存在本机"
+      "value": "实验性内核 tailscale-rs · 节点密钥仅保存在本机"
     },
     {
       "name": "home_eyebrow",
@@ -165,10 +157,6 @@
       "value": "打开开关，让本设备接入 Tailscale 组网"
     },
     {
-      "name": "preview_banner",
-      "value": "预览模式 · 当前为演示数据，真实引擎尚未接入"
-    },
-    {
       "name": "devices_section",
       "value": "设备"
     },
@@ -199,10 +187,6 @@
     {
       "name": "devices_empty_body",
       "value": "在 Tailscale 管理台把设备加入你的 tailnet 后，会显示在这里。"
-    },
-    {
-      "name": "footer_preview",
-      "value": "预览模式"
     },
     {
       "name": "devices_a11y_online",
@@ -298,7 +282,7 @@
     },
     {
       "name": "settings_sign_out_message",
-      "value": "退出后会清除本机的登录状态，需要重新通过浏览器授权或 auth key 登录。"
+      "value": "退出后会停止连接并清除本机登录状态、节点密钥、身份备份与设备缓存；已配置的 Tailscale API 凭据仍会保留，可在设置中单独清除。"
     },
     {
       "name": "settings_account",
@@ -325,10 +309,6 @@
       "value": "切到后台后尽量保持连接"
     },
     {
-      "name": "settings_preview_note",
-      "value": "预览模式下这些开关只保存在本机；真实自动重连与后台保活将在引擎接入后生效。"
-    },
-    {
       "name": "settings_engine",
       "value": "引擎"
     },
@@ -337,20 +317,12 @@
       "value": "引擎状态"
     },
     {
-      "name": "settings_engine_preview",
-      "value": "未接入 · 预览模式"
-    },
-    {
       "name": "settings_engine_running",
       "value": "运行中"
     },
     {
       "name": "settings_core_component",
       "value": "核心组件"
-    },
-    {
-      "name": "core_preview_value",
-      "value": "%s（尚未接入）"
     },
     {
       "name": "settings_about_entry",
@@ -525,10 +497,6 @@
       "value": "删除这台设备？"
     },
     {
-      "name": "delete_device_message",
-      "value": "会从你的 tailnet 中移除这台离线设备。此操作不可撤销，重新加入需要重新授权。"
-    },
-    {
       "name": "toast_device_deleted",
       "value": "设备已删除"
     },
@@ -570,15 +538,15 @@
     },
     {
       "name": "toast_identity_backup_fail",
-      "value": "备份失败（可能尚未登录）"
+      "value": "备份失败（可能尚未登录或密钥文件无效）"
     },
     {
       "name": "toast_identity_restore_ok",
-      "value": "已恢复节点身份，请重新打开应用"
+      "value": "已恢复节点身份，正在重新连接"
     },
     {
       "name": "toast_identity_restore_fail",
-      "value": "恢复失败（没有可用备份）"
+      "value": "恢复失败（没有可用备份或内容无效）"
     },
     {
       "name": "toast_identity_restore_disconnect",
@@ -587,6 +555,58 @@
     {
       "name": "toast_vpn_start_failed",
       "value": "无法启动 VPN，请确认没有其他 VPN（如 ClashH）占用或已允许系统授权"
+    },
+    {
+      "name": "settings_engine_stopped",
+      "value": "未启动"
+    },
+    {
+      "name": "settings_identity_backup_confirm_title",
+      "value": "备份节点身份？"
+    },
+    {
+      "name": "settings_identity_backup_confirm_message",
+      "value": "备份文件包含本机节点私钥，一旦泄露他人可冒充这台设备加入你的 tailnet。备份只写入应用私有目录，请勿分享或外传。"
+    },
+    {
+      "name": "settings_identity_restore_confirm_title",
+      "value": "恢复节点身份？"
+    },
+    {
+      "name": "settings_identity_restore_confirm_message",
+      "value": "恢复会用备份覆盖当前节点身份，并清除登录缓存与设备列表；如果当前身份仍在别处使用，可能造成冲突。"
+    },
+    {
+      "name": "settings_api_clear_confirm_title",
+      "value": "清除 API 凭据？"
+    },
+    {
+      "name": "settings_api_clear_confirm_message",
+      "value": "清除后将无法在应用内删除离线设备，需要重新配置 OAuth Client ID 与 Secret。"
+    },
+    {
+      "name": "toast_api_save_failed",
+      "value": "保存 API 凭据失败，请重试"
+    },
+    {
+      "name": "login_waiting_domain",
+      "value": "授权域名：%s"
+    },
+    {
+      "name": "delete_device_message_named",
+      "value": "会从你的 tailnet 中移除「%s」（%s）。此操作不可撤销，重新加入需要重新授权。"
+    },
+    {
+      "name": "toast_delete_unauthorized",
+      "value": "删除失败：API 凭据无效或缺少 devices:core 权限"
+    },
+    {
+      "name": "toast_delete_network",
+      "value": "删除失败：网络不可用，请稍后重试"
+    },
+    {
+      "name": "state_connecting_confirming",
+      "value": "本地会话已恢复，正在确认在线状态"
     }
   ]
 }

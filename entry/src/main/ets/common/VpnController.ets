@@ -1,19 +1,18 @@
 import { common, Want } from '@kit.AbilityKit';
 import { vpnExtension } from '@kit.NetworkKit';
 
-/** 负责从 UI 进程拉起/停止 VpnExtensionAbility（真正的系统 VPN 与 TUN 在扩展里创建）。 */
+/** 负责从 UI 进程拉起/停止 VpnExtensionAbility（真正的系统 VPN 与 TUN 在扩展里创建，参数从 prefs 读取）。 */
 export class VpnController {
-  private static want(context: common.UIAbilityContext, tunAddress: string): Want {
+  private static want(context: common.UIAbilityContext): Want {
     return {
       bundleName: context.applicationInfo.name,
-      abilityName: 'VpnExtensionAbility',
-      parameters: { tunAddress: tunAddress }
+      abilityName: 'VpnExtensionAbility'
     };
   }
 
-  static async start(context: common.UIAbilityContext, tunAddress: string): Promise<boolean> {
+  static async start(context: common.UIAbilityContext): Promise<boolean> {
     try {
-      await vpnExtension.startVpnExtensionAbility(VpnController.want(context, tunAddress));
+      await vpnExtension.startVpnExtensionAbility(VpnController.want(context));
       console.info('[YMesh] VPN extension start requested');
       return true;
     } catch (error) {
@@ -25,7 +24,7 @@ export class VpnController {
 
   static async stop(context: common.UIAbilityContext): Promise<void> {
     try {
-      await vpnExtension.stopVpnExtensionAbility(VpnController.want(context, ''));
+      await vpnExtension.stopVpnExtensionAbility(VpnController.want(context));
       console.info('[YMesh] VPN extension stop requested');
     } catch (error) {
       const err = error as Error;

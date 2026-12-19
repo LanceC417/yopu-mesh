@@ -1,14 +1,11 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction, window } from '@kit.ArkUI';
-import { webview } from '@kit.ArkWeb';
 import { showAppToast, dialogMaterial } from '../common/Popup';
 import { localized } from '../common/I18n';
-import { TITLE_ROW_HEIGHT } from '../common/Metrics';
-import { controlButtonModifier } from '../common/Surface';
 import { initialSnapshot, LoginStage, MeshSnapshot } from '../engine/MeshTypes';
 import { MeshStore } from '../engine/MeshStore';
 
-/** 登录页：浏览器授权（官方标准流程）或 auth key 两种入口；当前为预览引擎的演示流程。 */
+/** 登录页：浏览器授权（系统浏览器打开官方页面）或 auth key 两种入口。 */
 @Component
 export struct LoginPage {
   @StorageProp('safeTop') safeTop: number = 0;
@@ -21,7 +18,6 @@ export struct LoginPage {
   private readonly onSnapshot: (snapshot: MeshSnapshot) => void = (snapshot: MeshSnapshot): void => {
     this.snapshot = snapshot;
   };
-  private webController: webview.WebviewController = new webview.WebviewController();
   private dialogOpen: boolean = false;
   private dialogId: number = -1;
   private dialogGeneration: number = 0;
@@ -149,7 +145,7 @@ export struct LoginPage {
       this.keyError = localized(ui, $r('app.string.login_err_empty'));
       return;
     }
-    if (!trimmed.startsWith('tskey-')) {
+    if (!trimmed.startsWith('tskey-auth-')) {
       this.keyError = localized(ui, $r('app.string.login_err_format'));
       return;
     }
@@ -236,6 +232,25 @@ export struct LoginPage {
     .width('100%')
   }
 
+  /** 从授权链接中提取主机名用于展示，让用户确认是在官方域名下登录。 */
+  private authDomain(): string {
+    const url = this.snapshot.authUrl;
+    if (!url.startsWith('https://')) {
+      return '';
+    }
+    const rest = url.substring('https://'.length);
+    let end = rest.length;
+    const slash = rest.indexOf('/');
+    if (slash >= 0 && slash < end) {
+      end = slash;
+    }
+    const query = rest.indexOf('?');
+    if (query >= 0 && query < end) {
+      end = query;
+    }
+    return rest.substring(0, end);
+  }
+
   @Builder
   BrowserWaiting() {
     Column({ space: 10 }) {
@@ -253,11 +268,12 @@ export struct LoginPage {
 
       Text($r('app.string.login_waiting_body'))
         .fontSize(12.5)
+        .lineHeight(18)
         .fontColor($r('app.color.text_secondary'))
         .textAlign(TextAlign.Center)
 
-      if (this.snapshot.authUrl.length > 0) {
-        Text(this.snapshot.authUrl)
+      if (this.authDomain().length > 0) {
+        Text($r('app.string.login_waiting_domain', this.authDomain()))
           .fontSize(11.5)
           .fontColor($r('app.color.brand_soft_text'))
           .maxLines(1)
@@ -270,9 +286,23 @@ export struct LoginPage {
 
       Text($r('app.string.login_waiting_preview'))
         .fontSize(11)
+        .lineHeight(16)
         .fontColor($r('app.color.text_muted'))
         .textAlign(TextAlign.Center)
         .margin({ top: 2 })
+
+      if (this.snapshot.authUrl.length > 0) {
+        Button($r('app.string.login_web_external'), { type: ButtonType.Capsule })
+          .width('100%')
+          .height(44)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.brand_on'))
+          .backgroundColor($r('app.color.brand_signal'))
+          .onClick(() => {
+            this.store.openAuthExternally();
+          })
+      }
 
       Button($r('app.string.common_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .height(44)
@@ -391,74 +421,6 @@ export struct LoginPage {
   }
 
   @Builder
-  WebAuthOverlay() {
-    Column() {
-      Row({ space: 6 }) {
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph($r('sys.symbol.chevron_left'))
-            .fontSize(22)
-            .fontColor([$r('app.color.text_primary')])
-        }
-        .width(40)
-        .height(40)
-        .padding(0)
-        .buttonStyle(ButtonStyleMode.NORMAL)
-        .attributeModifier(controlButtonModifier())
-        .onClick(() => {
-          this.store.cancelBrowserAuth();
-        })
-        .accessibilityText($r('app.string.common_back'))
-
-        Text($r('app.string.login_web_title'))
-          .fontSize(18)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.text_primary'))
-          .margin({ left: 6 })
-          .layoutWeight(1)
-          .maxLines(1)
-
-        Button($r('app.string.login_web_external'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .height(36)
-          .fontSize(13)
-          .fontColor($r('app.color.brand_soft_text'))
-          .onClick(() => {
-            this.store.openAuthExternally();
-          })
-      }
-      .width('100%')
-      .height(TITLE_ROW_HEIGHT)
-      .padding({ left: 12, right: 12 })
-      .margin({ top: this.safeTop })
-      .alignItems(VerticalAlign.Center)
-
-      Web({ src: this.snapshot.authUrl, controller: this.webController })
-        .width('100%')
-        .layoutWeight(1)
-        .javaScriptAccess(true)
-        .domStorageAccess(true)
-        .fileAccess(false)
-        .backgroundColor($r('app.color.app_background'))
-
-      Row({ space: 8 }) {
-        LoadingProgress()
-          .width(16)
-          .height(16)
-          .color($r('app.color.brand_signal'))
-        Text($r('app.string.login_web_hint'))
-          .fontSize(12)
-          .fontColor($r('app.color.text_secondary'))
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.Center)
-      .padding({ top: 10, bottom: this.safeBottom + 12 })
-      .alignItems(VerticalAlign.Center)
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor($r('app.color.app_background'))
-  }
-
-  @Builder
   LoginRoot() {
     Stack() {
       Column() {
@@ -535,10 +497,6 @@ export struct LoginPage {
   }
 
   build() {
-    if (this.snapshot.loginStage === LoginStage.AwaitingBrowser && this.snapshot.authUrl.length > 0) {
-      this.WebAuthOverlay()
-    } else {
-      this.LoginRoot()
-    }
+    this.LoginRoot()
   }
 }

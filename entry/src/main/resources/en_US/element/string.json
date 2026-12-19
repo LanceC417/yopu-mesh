@@ -70,23 +70,23 @@
     },
     {
       "name": "login_waiting_title",
-      "value": "Connecting to Tailscale…"
+      "value": "Waiting for browser approval"
     },
     {
       "name": "login_waiting_body",
-      "value": "Fetching the authorization link from the coordination server. The sign-in page will open inside the app."
+      "value": "We opened the Tailscale sign-in page in your system browser. Come back after approving; tap below if it didn't open."
     },
     {
       "name": "login_waiting_preview",
-      "value": "First-time sign-in requires your Tailscale account; you'll return here automatically once done."
+      "value": "Sign-in happens on Tailscale's official page; this app never sees your password."
     },
     {
       "name": "login_authkey_desc",
-      "value": "Create an auth key in the Tailscale admin console and paste it below. It stays on this device."
+      "value": "Create an auth key in the Tailscale admin console and paste it below; it is only submitted to Tailscale's coordination server for this sign-in."
     },
     {
       "name": "login_authkey_preview",
-      "value": "The auth key is sent directly to Tailscale's coordination server for this sign-in and isn't stored on this device."
+      "value": "The auth key is not saved on this device. Prefer a one-off or short-lived, least-privilege key and revoke it in the admin console when done."
     },
     {
       "name": "login_err_empty",
@@ -94,7 +94,7 @@
     },
     {
       "name": "login_err_format",
-      "value": "Invalid auth key format. It must start with tskey-"
+      "value": "Invalid auth key format. It should start with tskey-auth-"
     },
     {
       "name": "login_err_failed",
@@ -113,16 +113,8 @@
       "value": "Your session has expired. Please sign in again."
     },
     {
-      "name": "login_web_title",
-      "value": "Sign in to Tailscale"
-    },
-    {
-      "name": "login_web_hint",
-      "value": "You'll return to the app automatically after signing in"
-    },
-    {
       "name": "login_web_external",
-      "value": "Open in browser"
+      "value": "Reopen browser"
     },
     {
       "name": "login_err_dialog",
@@ -130,7 +122,7 @@
     },
     {
       "name": "login_preview_footer",
-      "value": "Experimental tailscale-rs core · Your credentials stay on this device"
+      "value": "Experimental core tailscale-rs · Node keys stay on this device"
     },
     {
       "name": "home_eyebrow",
@@ -165,10 +157,6 @@
       "value": "Turn on the switch to connect this device to your Tailscale network"
     },
     {
-      "name": "preview_banner",
-      "value": "Preview mode · Demo data; the real engine isn't integrated yet"
-    },
-    {
       "name": "devices_section",
       "value": "Devices"
     },
@@ -199,10 +187,6 @@
     {
       "name": "devices_empty_body",
       "value": "Devices will appear here after you add them to your tailnet in the Tailscale admin console."
-    },
-    {
-      "name": "footer_preview",
-      "value": "Preview mode"
     },
     {
       "name": "devices_a11y_online",
@@ -298,7 +282,7 @@
     },
     {
       "name": "settings_sign_out_message",
-      "value": "Signing out clears the local session. You'll need to sign in again with browser authorization or an auth key."
+      "value": "Signing out stops the connection and clears the local session, node keys, identity backup and device cache. Saved Tailscale API credentials stay until you clear them in settings."
     },
     {
       "name": "settings_account",
@@ -325,10 +309,6 @@
       "value": "Keep the connection alive in the background"
     },
     {
-      "name": "settings_preview_note",
-      "value": "In preview mode these switches are only saved on this device; real auto reconnect and background keep-alive will work once the engine is integrated."
-    },
-    {
       "name": "settings_engine",
       "value": "Engine"
     },
@@ -337,20 +317,12 @@
       "value": "Engine status"
     },
     {
-      "name": "settings_engine_preview",
-      "value": "Not integrated · Preview mode"
-    },
-    {
       "name": "settings_engine_running",
       "value": "Running"
     },
     {
       "name": "settings_core_component",
       "value": "Core component"
-    },
-    {
-      "name": "core_preview_value",
-      "value": "%s (not yet integrated)"
     },
     {
       "name": "settings_about_entry",
@@ -525,10 +497,6 @@
       "value": "Delete this device?"
     },
     {
-      "name": "delete_device_message",
-      "value": "This removes the offline device from your tailnet. This cannot be undone; re-joining requires authorizing it again."
-    },
-    {
       "name": "toast_device_deleted",
       "value": "Device deleted"
     },
@@ -570,15 +538,15 @@
     },
     {
       "name": "toast_identity_backup_fail",
-      "value": "Backup failed (not signed in?)"
+      "value": "Backup failed (not signed in or key file invalid)"
     },
     {
       "name": "toast_identity_restore_ok",
-      "value": "Node identity restored; reopen the app"
+      "value": "Node identity restored, reconnecting"
     },
     {
       "name": "toast_identity_restore_fail",
-      "value": "Restore failed (no backup found)"
+      "value": "Restore failed (no valid backup)"
     },
     {
       "name": "toast_identity_restore_disconnect",
@@ -587,6 +555,58 @@
     {
       "name": "toast_vpn_start_failed",
       "value": "Couldn't start VPN. Check another VPN (e.g. ClashH) isn't active and grant system permission."
+    },
+    {
+      "name": "settings_engine_stopped",
+      "value": "Not running"
+    },
+    {
+      "name": "settings_identity_backup_confirm_title",
+      "value": "Back up node identity?"
+    },
+    {
+      "name": "settings_identity_backup_confirm_message",
+      "value": "The backup contains this device's private node key; anyone who gets it can impersonate this device on your tailnet. It is stored only in the app's private directory — never share it."
+    },
+    {
+      "name": "settings_identity_restore_confirm_title",
+      "value": "Restore node identity?"
+    },
+    {
+      "name": "settings_identity_restore_confirm_message",
+      "value": "Restoring overwrites the current node identity and clears the sign-in cache and device list. Using the same identity in two places may cause conflicts."
+    },
+    {
+      "name": "settings_api_clear_confirm_title",
+      "value": "Clear API credentials?"
+    },
+    {
+      "name": "settings_api_clear_confirm_message",
+      "value": "After clearing, offline devices can no longer be removed in the app until you configure a new OAuth Client ID and Secret."
+    },
+    {
+      "name": "toast_api_save_failed",
+      "value": "Failed to save API credentials, please retry"
+    },
+    {
+      "name": "login_waiting_domain",
+      "value": "Authorization domain: %s"
+    },
+    {
+      "name": "delete_device_message_named",
+      "value": "Remove %s (%s) from your tailnet. This cannot be undone; rejoining requires authorizing again."
+    },
+    {
+      "name": "toast_delete_unauthorized",
+      "value": "Delete failed: API credentials invalid or missing devices:core scope"
+    },
+    {
+      "name": "toast_delete_network",
+      "value": "Delete failed: network unavailable, please retry"
+    },
+    {
+      "name": "state_connecting_confirming",
+      "value": "Local session restored; confirming online status"
     }
   ]
 }

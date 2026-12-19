@@ -26,6 +26,8 @@ export interface CoreStatus {
   avatarUrl: string;
   selfNode: CoreNode | null;
   peers: CoreNode[];
+  /** true 表示当前 authorized 来自上次会话的缓存预载，尚未经控制面确认。 */
+  cached: boolean;
 }
 
 function emptyStatus(): CoreStatus {
@@ -40,8 +42,22 @@ function emptyStatus(): CoreStatus {
     displayName: '',
     avatarUrl: '',
     selfNode: null,
-    peers: []
+    peers: [],
+    cached: false
   };
+}
+
+function normalizeStatus(raw: CoreStatus): CoreStatus {
+  if (raw.cached === undefined) {
+    raw.cached = false;
+  }
+  if (raw.peers === undefined || raw.peers === null) {
+    raw.peers = [];
+  }
+  if (raw.selfNode === undefined) {
+    raw.selfNode = null;
+  }
+  return raw;
 }
 
 /** 真实内核的 ArkTS 侧薄封装：只转发调用，不做业务判断。 */
@@ -54,16 +70,12 @@ export class NativeCore {
     }
   }
 
-  /** authKey 为空串表示浏览器授权；hostname 为空串使用内核默认主机名。 */
+  /** authKey 为空串表示浏览器授权（必须以 tskey- 开头的密钥由内核校验）；hostname 为空串使用内核默认主机名。 */
   static loginStart(dataDir: string, authKey: string, hostname: string): void {
     core.loginStart(dataDir, authKey, hostname);
   }
 
-  static loginStartTun(dataDir: string, authKey: string, hostname: string, tunFd: number): void {
-    core.loginStartTun(dataDir, authKey, hostname, tunFd);
-  }
-
-  /** 半预热：启动内核但不建 TUN、不注册控制面。 */
+  /** 全预热：启动内核与控制面连接能力但不建 TUN，空闲时保持离线。 */
   static warmStart(dataDir: string, hostname: string): void {
     try {
       core.warmStart(dataDir, hostname);
@@ -72,7 +84,7 @@ export class NativeCore {
     }
   }
 
-  /** 卸载 TUN 但保留内核与预热状态。 */
+  /** 卸载 TUN 但保留内核与预热会话；返回 false 表示卸载失败。 */
   static detachTun(): boolean {
     try {
       return core.detachTun() === 1;
@@ -82,7 +94,7 @@ export class NativeCore {
     }
   }
 
-  /** 把 TUN fd 挂载到预热中的内核并触发注册。 */
+  /** 把 TUN fd 挂载到预热中的内核并触发上线；仅在内核确认消费后返回 true。 */
   static attachTun(tunFd: number): boolean {
     try {
       return core.attachTun(tunFd) === 1;
@@ -98,7 +110,7 @@ export class NativeCore {
       if (raw.length === 0 || raw === '{}') {
         return emptyStatus();
       }
-      return JSON.parse(raw) as CoreStatus;
+      return normalizeStatus(JSON.parse(raw) as CoreStatus);
     } catch (error) {
       return emptyStatus();
     }
@@ -120,11 +132,12 @@ export class NativeCore {
     }
   }
 
-  static clearStatusFile(dataDir: string): void {
+  /** 请求内核立即刷新一次状态与延迟测量；返回 false 表示内核未运行。 */
+  static refreshNow(): boolean {
     try {
-      core.clearStatusFile(dataDir);
+      return core.refreshNow() === 1;
     } catch (error) {
-      // 忽略清理失败。
+      return false;
     }
   }
 
@@ -134,11 +147,11 @@ export class NativeCore {
       if (raw.length === 0) {
         return emptyStatus();
       }
-      return JSON.parse(raw) as CoreStatus;
+      return normalizeStatus(JSON.parse(raw) as CoreStatus);
     } catch (error) {
       const failed = emptyStatus();
       failed.phase = 'error';
-      failed.error = 'bridge';
+      failed.error = 'internal|bridge';
       return failed;
     }
   }
@@ -151,7 +164,16 @@ export class NativeCore {
     }
   }
 
-  /** 退出登录：停止内核并清除本机节点密钥，下次登录重新走授权页。 */
+  /** 停止内核并等待优雅关闭完成（用于交接/登出/恢复前确保密钥文件不再被写）。 */
+  static stopAndWait(): boolean {
+    try {
+      return core.stopAndWait() === 1;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /** 退出登录：停稳内核并清除本机节点密钥、身份备份与缓存，下次登录重新走授权页。 */
   static logout(dataDir: string): void {
     try {
       core.logout(dataDir);

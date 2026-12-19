@@ -42,11 +42,11 @@ export interface MeshAccount {
 
 export interface SignInOutcome {
   ok: boolean;
-  /** 失败时为错误码（empty / format），由界面映射成当前语言的文案。 */
+  /** 失败时为错误码（empty / format / rejected / network / failed），由界面映射成当前语言的文案。 */
   message: string;
 }
 
-/** UI 只读取这一份快照；真实引擎接入后字段含义不变，previewMode 变为 false。 */
+/** UI 只读取这一份快照（始终是副本，监听者无法篡改内部状态）。 */
 export interface MeshSnapshot {
   initialized: boolean;
   loginStage: LoginStage;
@@ -54,7 +54,8 @@ export interface MeshSnapshot {
   account: MeshAccount | null;
   devices: MeshDevice[];
   authUrl: string;
-  previewMode: boolean;
+  /** 连接中且展示的是上次缓存的会话（尚未经控制面确认在线）。 */
+  connectionCached: boolean;
   autoReconnect: boolean;
   backgroundKeepAlive: boolean;
   coreLabel: string;
@@ -74,7 +75,7 @@ export function initialSnapshot(): MeshSnapshot {
     account: null,
     devices: [],
     authUrl: '',
-    previewMode: true,
+    connectionCached: false,
     autoReconnect: true,
     backgroundKeepAlive: true,
     coreLabel: 'tailscale-rs',
@@ -93,7 +94,7 @@ export function copySnapshot(source: MeshSnapshot): MeshSnapshot {
     account: source.account,
     devices: source.devices.slice(),
     authUrl: source.authUrl,
-    previewMode: source.previewMode,
+    connectionCached: source.connectionCached,
     autoReconnect: source.autoReconnect,
     backgroundKeepAlive: source.backgroundKeepAlive,
     coreLabel: source.coreLabel,

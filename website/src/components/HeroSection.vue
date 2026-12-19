@@ -1,55 +1,31 @@
 <script setup>
-import { ref } from 'vue'
 import AppPreview from './AppPreview.vue'
 import IconBase from './IconBase.vue'
-
-const layout = ref(window.matchMedia('(max-width: 720px)').matches ? 'phone' : 'wide')
+import { releaseStatus } from '../data/content.js'
 </script>
-
 <template>
   <section id="top" class="hero">
     <div class="hero__backdrop" aria-hidden="true"><div class="hero__grid"></div><div class="hero__glow"></div></div>
     <div class="container hero__inner">
       <div class="hero__copy">
-        <p class="hero__eyebrow"><span class="signal-dot" aria-hidden="true"></span><span>YOPU组网 / YMESH</span><span class="hero__eyebrow-sep" aria-hidden="true"></span><span>非官方 · 鸿蒙原生客户端</span></p>
-        <h1 class="hero__title">
-          <span class="hero__line">把设备组成</span>
-          <span class="hero__line">只有你能访问的</span>
-          <span class="hero__line"><em class="serif-accent">私人网络</em><span class="hero__period">。</span></span>
-        </h1>
-        <div class="hero__lead">
-          <p>YMesh 是<strong>兼容 Tailscale 网络的鸿蒙原生客户端</strong>。用你已有的 <span class="nowrap">Tailscale 账号</span>或 auth key，把自己的设备加入同一个 tailnet。</p>
-          <p class="hero__lead-sub">没有独立的 YOPU 账号，也不自建协调服务器。</p>
-        </div>
+        <p class="hero__eyebrow"><span class="signal-dot" aria-hidden="true"></span>YOPU组网 / YMesh · 第三方鸿蒙客户端</p>
+        <h1 class="hero__title"><span class="hero__line">出门在外，</span><span class="hero__line">也能访问</span><span class="hero__line"><em class="serif-accent">家里的设备</em><span class="hero__period">。</span></span></h1>
+        <div class="hero__lead"><p>YOPU组网是一个第三方鸿蒙 Tailscale 客户端。把手机加入你的私人网络，就能在外面访问已加入同一网络、且允许你访问的 NAS 和电脑。</p><p class="hero__lead-sub">{{ releaseStatus() }}</p></div>
         <div class="hero__actions">
-          <a class="btn btn--primary" href="#account">它如何登录<IconBase name="arrow-down" /></a>
-          <a class="btn btn--text" href="#preview">直接看界面<IconBase name="arrow-right" /></a>
+          <a class="btn btn--primary" href="#concept">看看能做什么<IconBase name="arrow-down" /></a>
+          <a class="btn btn--text" href="#account">怎么连接<IconBase name="arrow-right" /></a>
         </div>
-        <ul class="hero__meta" aria-label="项目要点">
-          <li><span class="hero__meta-k mono">官方上游</span><span class="hero__meta-v">tailscale-rs</span></li>
-          <li><span class="hero__meta-k mono">加入方式</span><span class="hero__meta-v">已有账号或 auth key</span></li>
-          <li><span class="hero__meta-k mono">账号体系</span><span class="hero__meta-v"><i class="meta-dot" aria-hidden="true"></i>无独立 YOPU 账号</span></li>
+        <ul class="hero__meta" aria-label="使用要点">
+          <li><span class="hero__meta-k mono">设备</span><span class="hero__meta-v">HarmonyOS</span></li>
+          <li><span class="hero__meta-k mono">账号</span><span class="hero__meta-v">使用已有的 Tailscale 账号</span></li>
         </ul>
       </div>
-
       <div id="preview" class="hero__visual">
-        <div class="orbit orbit--one" aria-hidden="true"></div>
-        <div class="orbit orbit--two" aria-hidden="true"></div>
-        <span class="orbit-node orbit-node--a" aria-hidden="true"></span>
-        <span class="orbit-node orbit-node--b" aria-hidden="true"></span>
+        <div class="orbit orbit--one" aria-hidden="true"></div><div class="orbit orbit--two" aria-hidden="true"></div>
         <div class="preview-wrap">
-          <div class="preview-toolbar">
-            <div class="preview-toolbar__label"><span class="live-dot" aria-hidden="true"></span><span>界面预览</span><span class="preview-toolbar__sub">概念 · 演示数据</span></div>
-            <div class="view-switch" role="group" aria-label="切换预览布局">
-              <button class="view-switch__btn" :class="{ 'is-active': layout === 'wide' }" type="button" :aria-pressed="layout === 'wide'" @click="layout = 'wide'"><IconBase name="devices" />宽屏</button>
-              <button class="view-switch__btn" :class="{ 'is-active': layout === 'phone' }" type="button" :aria-pressed="layout === 'phone'" @click="layout = 'phone'"><IconBase name="phone" />手机</button>
-            </div>
-          </div>
-          <div class="preview-stage" :data-layout="layout">
-            <span class="preview-stage__halo" aria-hidden="true"></span>
-            <AppPreview :layout="layout" />
-          </div>
-          <p class="preview-note"><IconBase name="info" /><span>这是界面概念预览，设备与连接状态均为演示数据；目前尚无可下载版本。</span></p>
+          <div class="preview-toolbar"><div class="preview-toolbar__label"><span>应用界面</span><span class="preview-toolbar__sub">设备页</span></div></div>
+          <div class="preview-stage" data-layout="phone"><AppPreview /></div>
+          <p class="preview-note"><IconBase name="info" /><span>根据鸿蒙应用重绘。设备和地址均为示例，网页不会连接设备。</span></p>
         </div>
       </div>
     </div>

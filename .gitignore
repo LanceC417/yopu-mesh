@@ -1,9 +1,12 @@
 # HarmonyOS / DevEco
 .hvigor/
 oh_modules/
+node_modules/
+dist/
 build/
 *.hap
 *.app
+*.so
 local.properties
 .cxx/
 .idea/
@@ -12,6 +15,11 @@ sign-config.json5
 
 # Rust
 rust-core/target/
+
+# 环境变量与本地配置
+.env
+.env.*
+!/.env.example
 
 # 签名材料绝不入库
 *.p12

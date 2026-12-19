@@ -3,3 +3,32 @@
 @import "./preview.css";
 @import "./site.css";
 @import "./responsive.css";
+
+/* Keep the original portrait silhouette independently of the number of example rows. */
+.ymesh-screen { width: min(100%, 340px); aspect-ratio: 1 / 2.04; margin: 0; }
+.ymesh-screen::after { margin: auto auto 12px; }
+.ymesh-screen .app__eyebrow { display: block; }
+.ymesh-screen .device { min-height: 55px; }
+
+.ymesh-screen .app__head { padding-block: 9px 12px; }
+.ymesh-screen .app__name { font-size: 17px; }
+.ymesh-screen__state { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-block: 12px; padding: 15px; border: 1px solid #275440; border-radius: 18px; background: linear-gradient(135deg, #123825, #11201a); }
+.ymesh-screen__state p { margin-top: 4px; font-size: 12px; color: #a8bdaf; }
+.ymesh-screen .screen-gear { display: grid; place-items: center; inline-size: 34px; block-size: 34px; border-radius: 50%; background: #22312a; color: #d0dacd; font-size: 18px; }
+.ymesh-screen .screen-power { display: flex; align-items: center; justify-content: end; flex: none; width: 44px; height: 25px; padding: 3px; border-radius: 15px; background: #4fc68b; }
+.ymesh-screen .screen-power i { width: 19px; height: 19px; border-radius: 50%; background: #fff; }
+.ymesh-screen .device { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto auto; cursor: default; }
+.ymesh-screen .device:hover { transform: none; background: transparent; }
+.ymesh-screen .device small { padding: 1px 4px; color: #77e7aa; white-space: nowrap; }
+.use-example__options { display: flex; flex-wrap: wrap; gap: 8px; padding: 18px 0; }
+.use-example__options button { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #426653; color: inherit; border-radius: 999px; padding: .55rem .75rem; cursor: pointer; }
+.use-example__options button[aria-pressed="true"] { background: #254a34; color: #effff2; }
+.use-example__options svg { width: 17px; height: 17px; }
+
+@media (max-width: 420px) {
+  .ymesh-screen .phonebar { padding-inline: 21px; }
+  .ymesh-screen .app__head { padding-inline: 14px; }
+  .ymesh-screen .device { min-height: 51px; }
+  .ymesh-screen__state { padding-inline: 12px; }
+  .ymesh-screen .app__state p { padding-left: 0; }
+}

@@ -52,7 +52,7 @@ index 96e9bf2..95af110 100644
  
  /// Execute the TS2021 upgrade: make an HTTP upgrade request over `h1_client` and perform a Noise
 diff --git a/crates/control_plane/ts_control/src/client/map_stream.rs b/crates/control_plane/ts_control/src/client/map_stream.rs
-index 2a110a0..8153e65 100644
+index 2a110a0..772d022 100644
 --- a/crates/control_plane/ts_control/src/client/map_stream.rs
 +++ b/crates/control_plane/ts_control/src/client/map_stream.rs
 @@ -100,11 +100,36 @@ pub struct StateUpdate {
@@ -89,32 +89,35 @@ index 2a110a0..8153e65 100644
 +    reader: impl AsyncRead + Unpin,
 +    cache_path: Option<String>,
 +) -> impl Stream<Item = StateUpdate> {
-+    futures_util::stream::unfold((reader, cache_path, true), async |(mut reader, cache_path, first)| {
++    futures_util::stream::unfold((reader, cache_path), async |(mut reader, cache_path)| {
          let msg_len = reader
              .read_u32_le()
              .await
-@@ -132,93 +157,128 @@ pub fn map_stream(reader: impl AsyncRead + Unpin) -> impl Stream<Item = StateUpd
+@@ -132,93 +157,131 @@ pub fn map_stream(reader: impl AsyncRead + Unpin) -> impl Stream<Item = StateUpd
  
          tracing::trace!(?msg_len, ?map_response);
  
 -        let packetfilter = packet_filter(&map_response);
-+        let has_peer_state = map_response.peers.is_some()
-+            || map_response.peers_changed.is_some()
-+            || map_response.peers_removed.is_some()
-+            || map_response.peers_changed_patch.is_some()
-+            || !map_response.peer_seen_change.is_empty()
-+            || !map_response.online_change.is_empty();
++        // Only persist responses that carry a complete peer list: delta updates must never
++        // overwrite the full cached netmap, and a unique temp name avoids concurrent writers
++        // (stream vs. explicit refresh) racing on one shared .tmp file.
 +        if let Some(path) = cache_path.as_deref() {
-+            if has_peer_state && (first || map_response.peers.is_some()) {
-+                let tmp = format!("{path}.tmp");
++            if map_response.peers.is_some() {
++                static CACHE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++                let seq = CACHE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                let tmp = format!("{path}.{}.{seq}.tmp", std::process::id());
 +                if std::fs::write(&tmp, buf.as_ref()).is_ok() {
-+                    let _ = std::fs::rename(&tmp, path);
++                    if std::fs::rename(&tmp, path).is_err() {
++                        let _ = std::fs::remove_file(&tmp);
++                    }
++                } else {
++                    let _ = std::fs::remove_file(&tmp);
 +                }
 +            }
 +        }
 +
 +        let update = state_update_from_response(map_response);
-+        Some((update, (reader, cache_path, false)))
++        Some((update, (reader, cache_path)))
 +    })
 +}
 +
@@ -323,10 +326,10 @@ index ca1d5e9..b048388 100644
  pub use register::{RegistrationError, register};
  
 diff --git a/crates/control_plane/ts_control/src/config.rs b/crates/control_plane/ts_control/src/config.rs
-index b70c98f..aec1dc5 100644
+index b70c98f..e7065bb 100644
 --- a/crates/control_plane/ts_control/src/config.rs
 +++ b/crates/control_plane/ts_control/src/config.rs
-@@ -28,6 +28,16 @@ pub struct Config {
+@@ -28,6 +28,17 @@ pub struct Config {
      ///
      /// Ephemeral nodes are deleted by control after a short period of inactivity.
      pub ephemeral: bool,
@@ -336,14 +339,15 @@ index b70c98f..aec1dc5 100644
 +    #[serde(default)]
 +    pub netmap_cache_path: Option<String>,
 +
-+    /// When true, the control connection is established at startup but registration is deferred
-+    /// until the runtime receives an explicit `start_registration` request.
++    /// When true, the control connection is dialed at startup but registration with the control
++    /// server is deferred until GoOnline is requested (warm-up runtime stays offline until
++    /// the TUN is attached).
 +    #[serde(default)]
 +    pub defer_registration: bool,
  }
  
  impl Config {
-@@ -64,6 +74,8 @@ impl Default for Config {
+@@ -64,6 +75,8 @@ impl Default for Config {
              client_name: None,
              tags: Default::default(),
              ephemeral: false,
@@ -551,7 +555,7 @@ index a249c99..39b1184 100644
  pub use netmon::PlatformMon;
  pub use netmon::{BoxStream, Netmon, platform_mon};
 diff --git a/crates/ts_runtime/src/control_runner.rs b/crates/ts_runtime/src/control_runner.rs
-index 0800879..4444fa7 100644
+index 0800879..afa7e53 100644
 --- a/crates/ts_runtime/src/control_runner.rs
 +++ b/crates/ts_runtime/src/control_runner.rs
 @@ -11,7 +11,7 @@ use kameo::{
@@ -571,26 +575,38 @@ index 0800879..4444fa7 100644
  /// Actor responsible for maintaining the connection to control.
  ///
  /// This actor is responsible for proxying the map response stream onto the message bus.
-@@ -32,7 +33,15 @@ pub struct ControlRunner {
+@@ -32,7 +33,21 @@ pub struct ControlRunner {
      endpoints: Vec<Endpoint>,
  
      self_node: Option<Node>,
 +    self_profile: Option<ts_control::SelfProfile>,
      pending_node_requests: Vec<PendingNodeRequest>,
 +
-+    /// Control connection kept idle while registration is deferred (warm-up mode).
-+    pending_conn: Option<HttpConn>,
 +    /// Whether the registration task has been spawned.
 +    registration_started: bool,
++    /// Incremented by every `GoOffline` so an in-flight `GoOnline` dial cannot resurrect the
++    /// registration after the node went offline.
++    online_epoch: u64,
++    /// Control HTTP/2 connection kept idle while offline so `GoOnline` can re-register without
++    /// a full TLS/Noise redial; dropped if re-registration fails.
++    idle_conn: Option<HttpConn>,
++    /// Automatic redial attempts after a reused/ongoing control connection failed.
++    online_retry: u8,
 +    /// Handle used to abort the attached netmap stream when going offline.
 +    map_stream: Option<tokio::task::AbortHandle>,
  }
  
  /// The response to [`AuthUrl`]: what the state of control server auth is.
-@@ -104,6 +113,135 @@ struct AuthRequired(url::Url);
+@@ -102,7 +117,190 @@ pub enum ControlRunnerError {
+ #[derive(Clone)]
+ struct AuthRequired(url::Url);
  
- struct RegisterResult(Result<HttpConn, RegistrationError>);
- 
+-struct RegisterResult(Result<HttpConn, RegistrationError>);
++struct RegisterResult {
++    epoch: u64,
++    result: Result<HttpConn, RegistrationError>,
++}
++
 +
 +/// Close the control connection: abort the netmap stream and drop the HTTP/2 client so the
 +/// control server marks this node offline, while keeping the actor (and runtime) alive.
@@ -600,19 +616,32 @@ index 0800879..4444fa7 100644
 +    type Reply = ();
 +
 +    async fn handle(&mut self, _: GoOffline, _ctx: &mut Context<Self, Self::Reply>) {
++        self.online_epoch = self.online_epoch.wrapping_add(1);
++        self.online_retry = 0;
 +        if let Some(handle) = self.map_stream.take() {
 +            handle.abort();
++        }
++        // Abort the netmap stream so control stops pushing updates for this node (offline), but
++        // keep the underlying HTTP/2 connection idle so reconnecting does not pay for a full
++        // TLS + Noise dial again.
++        if let RegState::Registered(conn) = &self.state {
++            self.idle_conn = Some(conn.clone());
 +        }
 +        self.state = RegState::NotRegistered {
 +            pending_auth_requests: Default::default(),
 +        };
-+        self.pending_conn = None;
 +        self.registration_started = false;
 +    }
 +}
 +
 +/// Re-open the control connection and register again after [`GoOffline`].
 +pub struct GoOnline;
++
++/// Result of the detached redial task started by [`GoOnline`].
++struct GoOnlineDialed {
++    epoch: u64,
++    result: Result<HttpConn, String>,
++}
 +
 +impl kameo::message::Message<GoOnline> for ControlRunner {
 +    type Reply = ();
@@ -621,49 +650,80 @@ index 0800879..4444fa7 100644
 +        if self.registration_started {
 +            return;
 +        }
-+        let mut last_err = String::new();
-+        for attempt in 0..4 {
-+            let mut dialer = ControlDialer::default();
-+            match dialer
-+                .full_connect_next(&self.params.config.server_url, &self.params.env.keys.machine_keys)
-+                .await
-+            {
-+                Ok(conn) => {
-+                    let _ = attempt;
-+                    self.registration_started = true;
-+                    spawn_register_task(&ctx.actor_ref(), conn, self.params.clone()).await;
-+                    return;
-+                }
-+                Err(err) => {
-+                    last_err = format!("{err:?}");
-+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-+                }
-+            }
++        self.online_retry = 0;
++        let epoch = self.online_epoch;
++        if let Some(conn) = self.idle_conn.take() {
++            // Re-register over the kept HTTP/2 connection: no TLS/Noise redial needed.
++            self.registration_started = true;
++            spawn_register_task(&ctx.actor_ref(), conn, self.params.clone(), epoch).await;
++            return;
 +        }
-+        tracing::error!(error = %last_err, "failed to redial control server");
++        self.begin_redial(ctx);
 +    }
 +}
 +
-+/// Start registering with the control server when the runtime was created with deferred
-+/// registration.
-+pub struct StartRegistration;
++impl ControlRunner {
++    /// Dial a fresh control connection off the actor mailbox and report back via
++    /// [`GoOnlineDialed`].
++    fn begin_redial(&mut self, ctx: &mut Context<ControlRunner, ()>) {
++        self.registration_started = true;
++        let epoch = self.online_epoch;
++        let params = self.params.clone();
++        let url = self.params.config.server_url.clone();
++        let aref = ctx.actor_ref().downgrade();
++        tokio::spawn(async move {
++            let mut last_err = String::new();
++            for attempt in 0..3u32 {
++                let mut dialer = ControlDialer::default();
++                let res = tokio::time::timeout(
++                    std::time::Duration::from_secs(5),
++                    dialer.full_connect_next(&url, &params.env.keys.machine_keys),
++                )
++                .await;
++                match res {
++                    Ok(Ok(conn)) => {
++                        if let Some(aref) = aref.upgrade() {
++                            drop(aref.tell(GoOnlineDialed { epoch, result: Ok(conn) }).await);
++                        }
++                        return;
++                    }
++                    Ok(Err(err)) => last_err = format!("{err:?}"),
++                    Err(_) => last_err = "dial timeout".to_string(),
++                }
++                tokio::time::sleep(std::time::Duration::from_millis(300u64 << attempt)).await;
++            }
++            if let Some(aref) = aref.upgrade() {
++                drop(aref.tell(GoOnlineDialed { epoch, result: Err(last_err) }).await);
++            }
++        });
++    }
++}
 +
-+impl kameo::message::Message<StartRegistration> for ControlRunner {
++impl kameo::message::Message<GoOnlineDialed> for ControlRunner {
 +    type Reply = ();
 +
-+    async fn handle(&mut self, _: StartRegistration, ctx: &mut Context<Self, Self::Reply>) {
-+        if self.registration_started {
++    async fn handle(&mut self, msg: GoOnlineDialed, ctx: &mut Context<Self, Self::Reply>) {
++        if msg.epoch != self.online_epoch {
 +            return;
 +        }
-+        let Some(conn) = self.pending_conn.take() else {
-+            return;
-+        };
-+        self.registration_started = true;
-+        spawn_register_task(&ctx.actor_ref(), conn, self.params.clone()).await;
++        match msg.result {
++            Ok(conn) => {
++                spawn_register_task(&ctx.actor_ref(), conn, self.params.clone(), msg.epoch).await
++            }
++            Err(err) => {
++                self.registration_started = false;
++                tracing::error!(error = %err, "failed to redial control server");
++            }
++        }
 +    }
 +}
 +
-+async fn spawn_register_task(slf: &ActorRef<ControlRunner>, client: HttpConn, params: Params) {
++async fn spawn_register_task(
++    slf: &ActorRef<ControlRunner>,
++    client: HttpConn,
++    params: Params,
++    epoch: u64,
++) {
 +    Task::supervise_with(slf, {
 +        let aref = slf.downgrade();
 +        let client = client.clone();
@@ -708,7 +768,14 @@ index 0800879..4444fa7 100644
 +                    let Some(aref) = aref.upgrade() else {
 +                        return;
 +                    };
-+                    drop(aref.tell(RegisterResult(result.map(|_| client))).await);
++                    drop(
++                        aref
++                            .tell(RegisterResult {
++                                epoch,
++                                result: result.map(|_| client.clone()),
++                            })
++                            .await,
++                    );
 +
 +                    break;
 +                }
@@ -719,11 +786,10 @@ index 0800879..4444fa7 100644
 +    .spawn()
 +    .await;
 +}
-+
+ 
  impl kameo::Actor for ControlRunner {
      type Args = Params;
-     type Error = ControlRunnerError;
-@@ -120,60 +258,10 @@ impl kameo::Actor for ControlRunner {
+@@ -120,60 +318,17 @@ impl kameo::Actor for ControlRunner {
              )
              .await?;
  
@@ -782,25 +848,34 @@ index 0800879..4444fa7 100644
 -        .spawn()
 -        .await;
 +        let defer_registration = params.config.defer_registration;
-+        if !defer_registration {
-+            spawn_register_task(&slf, client.clone(), params.clone()).await;
++        let mut registration_started = true;
++        let mut idle_conn = None;
++        if defer_registration {
++            // Keep the dialed control connection idle without registering, so the node stays
++            // offline until GoOnline re-registers over this same connection.
++            registration_started = false;
++            idle_conn = Some(client);
++        } else {
++            spawn_register_task(&slf, client.clone(), params.clone(), 0).await;
 +        }
  
          params.env.subscribe::<direct::NewEndpoints>(&slf).await?;
          params
-@@ -193,7 +281,11 @@ impl kameo::Actor for ControlRunner {
+@@ -193,7 +348,13 @@ impl kameo::Actor for ControlRunner {
              params,
              endpoints: Default::default(),
              self_node: None,
 +            self_profile: None,
              pending_node_requests: Default::default(),
-+            pending_conn: if defer_registration { Some(client) } else { None },
-+            registration_started: !defer_registration,
++            registration_started,
++            online_epoch: 0,
++            idle_conn,
++            online_retry: 0,
 +            map_stream: None,
          })
      }
  }
-@@ -257,6 +349,58 @@ impl ControlRunner {
+@@ -257,6 +418,59 @@ impl ControlRunner {
          deleg
      }
  
@@ -834,20 +909,21 @@ index 0800879..4444fa7 100644
 +        };
 +        let conn = conn.clone();
 +        let url = self.params.config.server_url.join("machine/map").unwrap();
-+        let res = self
-+            .with_map_request(false, async |req| send_map_request(req, &url, &conn).await)
-+            .await;
-+        let updated = match res {
-+            Ok(reader) => {
-+                let mut stream = Box::pin(map_stream_cached(
-+                    reader,
-+                    self.params.config.netmap_cache_path.clone(),
-+                ));
-+                match stream.next().await {
-+                    Some(update) => update.node,
-+                    None => None,
-+                }
++        let cache_path = self.params.config.netmap_cache_path.clone();
++        let res = tokio::time::timeout(std::time::Duration::from_secs(6), async {
++            let reader = self
++                .with_map_request(false, async |req| send_map_request(req, &url, &conn).await)
++                .await
++                .ok()?;
++            let mut stream = Box::pin(map_stream_cached(reader, cache_path));
++            match tokio::time::timeout(std::time::Duration::from_secs(6), stream.next()).await {
++                Ok(Some(update)) => Some(update.node),
++                _ => None,
 +            }
++        })
++        .await;
++        let updated = match res {
++            Ok(updated) => updated.flatten(),
 +            Err(_) => None,
 +        };
 +        if let Some(node) = &updated {
@@ -859,7 +935,52 @@ index 0800879..4444fa7 100644
      /// Wait for a report of whether interactive auth is needed, and if so, what the URL is.
      #[message(ctx)]
      pub fn auth_url(
-@@ -411,9 +555,14 @@ impl Message<RegisterResult> for ControlRunner {
+@@ -376,14 +590,17 @@ impl Message<AuthRequired> for ControlRunner {
+ impl Message<RegisterResult> for ControlRunner {
+     type Reply = ();
+ 
+-    #[tracing::instrument(skip_all, fields(result = ?msg.0))]
++    #[tracing::instrument(skip_all, fields(result = ?msg.result))]
+     async fn handle(&mut self, msg: RegisterResult, ctx: &mut Context<Self, Self::Reply>) {
++        if msg.epoch != self.online_epoch {
++            return;
++        }
+         if matches!(self.state, RegState::Registered(..)) {
+             tracing::warn!("got register result after already in registered state");
+             return;
+         }
+ 
+-        let conn = match msg.0 {
++        let conn = match msg.result {
+             Ok(conn) => conn,
+             Err(RegistrationError::MachineNotAuthorized(None)) => {
+                 tracing::error!("auth key rejected");
+@@ -394,10 +611,23 @@ impl Message<RegisterResult> for ControlRunner {
+             }
+             Err(e) => {
+                 tracing::error!(error = %e, "unable to register with control server");
+-                ctx.stop();
++                // A reused idle connection may have been closed by the server: retry with a
++                // fresh dial a couple of times before giving up on this actor.
++                self.idle_conn = None;
++                if self.online_retry < 2 {
++                    self.online_retry += 1;
++                    self.begin_redial(ctx);
++                } else {
++                    self.registration_started = false;
++                    ctx.stop();
++                }
+                 return;
+             }
+         };
++        self.online_retry = 0;
++        // The auth key is only needed until the node is registered/holds node keys; drop it so
++        // later reconnects do not resend a (possibly one-off) key.
++        self.params.auth_key = None;
+ 
+         self.state
+             .update(RegState::Registered(conn.clone()), AuthResponse::Authorized);
+@@ -411,9 +641,14 @@ impl Message<RegisterResult> for ControlRunner {
              .await
              .unwrap();
  
@@ -876,7 +997,7 @@ index 0800879..4444fa7 100644
      }
  }
  
-@@ -421,6 +570,7 @@ enum PendingNodeRequest {
+@@ -421,6 +656,7 @@ enum PendingNodeRequest {
      Ipv4(ReplySender<Option<Ipv4Addr>>),
      Ipv6(ReplySender<Option<Ipv6Addr>>),
      SelfNode(ReplySender<Option<Node>>),
@@ -884,7 +1005,22 @@ index 0800879..4444fa7 100644
  }
  
  impl Message<StreamMessage<Arc<StateUpdate>, (), ()>> for ControlRunner {
-@@ -471,6 +621,10 @@ impl Message<StreamMessage<Arc<StateUpdate>, (), ()>> for ControlRunner {
+@@ -440,8 +676,12 @@ impl Message<StreamMessage<Arc<StateUpdate>, (), ()>> for ControlRunner {
+             StreamMessage::Next(msg) => msg,
+ 
+             StreamMessage::Finished(_) => {
+-                tracing::error!("state update stream terminated");
+-                ctx.stop();
++                // While offline the map stream is intentionally aborted; only a stream ending
++                // while still registered is fatal.
++                if matches!(self.state, RegState::Registered(..)) {
++                    tracing::error!("state update stream terminated");
++                    ctx.stop();
++                }
+                 return;
+             }
+         };
+@@ -471,6 +711,10 @@ impl Message<StreamMessage<Arc<StateUpdate>, (), ()>> for ControlRunner {
              self.self_node = Some(node.clone());
          }
  
@@ -895,7 +1031,7 @@ index 0800879..4444fa7 100644
          if let Some(derp_map) = &msg.derp {
              let mut txn = self.params.env.kv_store().begin_transaction(KV_OWNER);
              txn.DerpMap.clear();
-@@ -496,6 +650,9 @@ impl Message<StreamMessage<Arc<StateUpdate>, (), ()>> for ControlRunner {
+@@ -496,6 +740,9 @@ impl Message<StreamMessage<Arc<StateUpdate>, (), ()>> for ControlRunner {
                      PendingNodeRequest::SelfNode(sender) => {
                          sender.send(Some(node.clone()));
                      }
@@ -905,7 +1041,7 @@ index 0800879..4444fa7 100644
                  }
              }
          }
-@@ -573,4 +730,25 @@ impl DialerActor {
+@@ -573,4 +820,38 @@ impl DialerActor {
      fn update_dial_plan(&mut self, dial_plan: DialPlan) -> bool {
          self.dialer.update_dial_plan(&dial_plan)
      }
@@ -915,6 +1051,19 @@ index 0800879..4444fa7 100644
 +/// Replay the netmap cached by the previous session so the data plane can start routing
 +/// immediately, before the control connection has finished its handshake.
 +pub(crate) async fn replay_cached_netmap(path: &str, env: &Env) {
++    const NETMAP_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
++    if let Ok(meta) = std::fs::metadata(path) {
++        let stale = meta
++            .modified()
++            .ok()
++            .and_then(|m| m.elapsed().ok())
++            .map(|age| age > NETMAP_CACHE_TTL)
++            .unwrap_or(true);
++        if stale {
++            let _ = std::fs::remove_file(path);
++            return;
++        }
++    }
 +    let Ok(bytes) = std::fs::read(path) else {
 +        return;
 +    };
@@ -1109,10 +1258,10 @@ index 6620efa..dbf5c23 100644
  
          self.publish_endpoints().await.unwrap()
 diff --git a/crates/ts_runtime/src/lib.rs b/crates/ts_runtime/src/lib.rs
-index a70400a..098b722 100644
+index a70400a..bab17b0 100644
 --- a/crates/ts_runtime/src/lib.rs
 +++ b/crates/ts_runtime/src/lib.rs
-@@ -40,11 +40,28 @@ pub use kameo::actor::{ActorRef, Spawn};
+@@ -40,11 +40,30 @@ pub use kameo::actor::{ActorRef, Spawn};
  pub use registry::Registry;
  pub use task::{ErasedTask, Task};
  
@@ -1120,9 +1269,11 @@ index a70400a..098b722 100644
 +#[derive(Clone)]
 +pub struct TunBridge {
 +    /// IP packets read from the TUN device, to be sent into the tailnet.
-+    pub packets_in: Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>>>,
++    pub packets_in: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<u8>>>>,
 +    /// IP packets received from the tailnet, to be written to the TUN device.
-+    pub packets_out: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
++    /// Bounded: when the consumer falls behind, packets are dropped instead of queueing without
++    /// bound.
++    pub packets_out: tokio::sync::mpsc::Sender<Vec<u8>>,
 +}
 +
 +impl core::fmt::Debug for TunBridge {
@@ -1141,7 +1292,7 @@ index a70400a..098b722 100644
  /// Configuration for starting a [`Runtime`].
  #[derive(Debug, Clone)]
  pub struct Config {
-@@ -54,6 +71,23 @@ pub struct Config {
+@@ -54,6 +73,23 @@ pub struct Config {
      pub auth_key: Option<String>,
      /// The keys to use.
      pub keys: ts_keys::NodeState,
@@ -1165,7 +1316,7 @@ index a70400a..098b722 100644
  }
  
  impl kameo::Actor for Runtime {
-@@ -61,7 +95,14 @@ impl kameo::Actor for Runtime {
+@@ -61,7 +97,14 @@ impl kameo::Actor for Runtime {
      type Args = Config;
  
      async fn on_start(config: Config, slf: ActorRef<Self>) -> Result<Self, Self::Error> {
@@ -1181,7 +1332,7 @@ index a70400a..098b722 100644
  
          env.bus.link(&slf).await;
          env.scheduler.link(&slf).await;
-@@ -112,22 +153,66 @@ impl kameo::Actor for Runtime {
+@@ -112,22 +155,77 @@ impl kameo::Actor for Runtime {
  
          PeerTracker::supervise(&slf, env.clone()).spawn().await;
  
@@ -1228,10 +1379,21 @@ index a70400a..098b722 100644
 +            .await;
 +            Task::spawn_link(&slf, async move {
 +                let mut down = netstack_down;
++                let mut dropped: u64 = 0;
 +                while let Some(bufs) = down.recv().await {
 +                    for buf in bufs {
-+                        if packets_out.send(buf.as_ref().to_vec()).is_err() {
-+                            break;
++                        match packets_out.try_send(buf.as_ref().to_vec()) {
++                            Ok(()) => {}
++                            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
++                                dropped += 1;
++                                if dropped == 1 || dropped % 1024 == 0 {
++                                    tracing::warn!(dropped, "tun downlink queue full, dropping packets");
++                                }
++                            }
++                            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
++                                tracing::warn!("tun downlink closed");
++                                return;
++                            }
 +                        }
 +                    }
 +                }
@@ -1264,7 +1426,7 @@ index a70400a..098b722 100644
  
          control_runner::DialerActor::supervise(&slf, env.clone())
              .spawn()
-@@ -136,20 +221,23 @@ impl kameo::Actor for Runtime {
+@@ -136,20 +234,23 @@ impl kameo::Actor for Runtime {
          ControlRunner::supervise(
              &slf,
              control_runner::Params {
@@ -1292,14 +1454,13 @@ index a70400a..098b722 100644
      }
  }
  
-@@ -179,11 +267,17 @@ forward!(
+@@ -179,11 +280,16 @@ forward!(
      control_runner::Ipv4,
      control_runner::Ipv6,
      control_runner::SelfNode,
 +    control_runner::SelfProfile,
 +    control_runner::RefreshNetmap,
      control_runner::AuthUrl,
-+    control_runner::StartRegistration,
 +    control_runner::GoOffline,
 +    control_runner::GoOnline,
  );
@@ -1722,7 +1883,7 @@ index 60339a0..49f8dfd 100644
          }
      }
 diff --git a/src/config/mod.rs b/src/config/mod.rs
-index 522309f..0165488 100644
+index 522309f..ec85333 100644
 --- a/src/config/mod.rs
 +++ b/src/config/mod.rs
 @@ -48,6 +48,17 @@ pub struct Config {
@@ -1737,8 +1898,8 @@ index 522309f..0165488 100644
 +    /// Optional path where the last full netmap response is cached for fast startup replay.
 +    pub netmap_cache_path: Option<String>,
 +
-+    /// When true, registration with the control server is deferred until
-+    /// [`Device::start_registration`] is called.
++    /// When true, the control connection is established at startup but registration (which marks
++    /// this node online) is deferred until Device::go_online is called.
 +    pub defer_registration: bool,
  }
  
@@ -1763,7 +1924,7 @@ index 522309f..0165488 100644
      }
  }
 diff --git a/src/lib.rs b/src/lib.rs
-index a67978e..a9d7f3e 100644
+index a67978e..360ad49 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -136,6 +136,10 @@ pub use config::Config;
@@ -1803,7 +1964,7 @@ index a67978e..a9d7f3e 100644
              .await
              .map_err(ts_runtime::Error::from)?;
  
-@@ -352,6 +357,72 @@ impl Device {
+@@ -352,6 +357,62 @@ impl Device {
              .map_err(Into::into)
      }
  
@@ -1821,16 +1982,6 @@ index a67978e..a9d7f3e 100644
 +    pub async fn go_online(&self) -> Result<(), Error> {
 +        self.runtime()?
 +            .ask(ts_runtime::control_runner::GoOnline)
-+            .await
-+            .map_err(ts_runtime::Error::from)?;
-+        Ok(())
-+    }
-+
-+    /// Begin registration with the control server when the device was started with
-+    /// `Config::defer_registration`.
-+    pub async fn start_registration(&self) -> Result<(), Error> {
-+        self.runtime()?
-+            .ask(ts_runtime::control_runner::StartRegistration)
 +            .await
 +            .map_err(ts_runtime::Error::from)?;
 +        Ok(())
@@ -1876,7 +2027,7 @@ index a67978e..a9d7f3e 100644
      /// Look up the peer(s) with the most-specific route matches for `ip`.
      pub async fn peers_with_route(&self, ip: IpAddr) -> Result<Vec<NodeInfo>, Error> {
          self.runtime()?
-@@ -404,7 +475,9 @@ impl Device {
+@@ -404,7 +465,9 @@ impl Device {
      /// Get the netstack channel, or [`Error::DeviceShutdown`] if this device has been shut down.
      fn channel(&self) -> Result<&Channel, Error> {
          self.check_shutdown()?;
