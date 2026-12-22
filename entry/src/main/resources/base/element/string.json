@@ -607,6 +607,218 @@
     {
       "name": "state_connecting_confirming",
       "value": "本地会话已恢复，正在确认在线状态"
+    },
+    {
+      "name": "toast_vpn_denied",
+      "value": "未获得系统 VPN 授权，已停止本次连接"
+    },
+    {
+      "name": "toast_vpn_occupied",
+      "value": "已有其他 VPN 正在使用，请先关闭（如 ClashH）后再连接"
+    },
+    {
+      "name": "toast_tun_address_invalid",
+      "value": "无法获取有效的本机 tailnet 地址，请重新连接或重新登录"
+    },
+    {
+      "name": "toast_disconnect_failed",
+      "value": "断开清理未完成，请点按开关重试"
+    },
+    {
+      "name": "toast_connection_lost",
+      "value": "连接已断开，正在尝试恢复"
+    },
+    {
+      "name": "toast_signout_failed",
+      "value": "退出失败：连接或后台任务未确认停止，请重试"
+    },
+    {
+      "name": "toast_signout_cleanup_pending",
+      "value": "已登出，但本机残留清理未完成，请继续清理"
+    },
+    {
+      "name": "toast_signout_cleanup_done",
+      "value": "本机残留已清理完成"
+    },
+    {
+      "name": "toast_identity_restore_release_failed",
+      "value": "恢复失败：无法确认扩展与后台任务已停止，请重试"
+    },
+    {
+      "name": "toast_identity_restore_busy",
+      "value": "当前有身份或账户操作正在进行，已取消恢复"
+    },
+    {
+      "name": "toast_api_clear_failed",
+      "value": "清除 API 凭据失败，请重试"
+    },
+    {
+      "name": "settings_api_verify_first",
+      "value": "需要先连接成功并确认当前账户后再保存 API 凭据"
+    },
+    {
+      "name": "api_issue_binding_required",
+      "value": "需要为当前账户重新保存凭据"
+    },
+    {
+      "name": "api_issue_migration_failed",
+      "value": "旧凭据迁移未完成，请重新配置或清除"
+    },
+    {
+      "name": "api_issue_migration_conflict",
+      "value": "检测到冲突的旧凭据，请清除后重新配置"
+    },
+    {
+      "name": "api_issue_secure_unavailable",
+      "value": "暂时无法读取系统资产库，请稍后重试"
+    },
+    {
+      "name": "api_issue_clear_failed",
+      "value": "凭据清除未完全成功，请重试"
+    },
+    {
+      "name": "login_err_cleanup_pending",
+      "value": "上次退出仍有本机残留未清理，请先继续清理"
+    },
+    {
+      "name": "login_err_invalid_url",
+      "value": "授权链接无效，已拒绝打开"
+    },
+    {
+      "name": "login_err_open_link",
+      "value": "无法打开系统浏览器，请重试"
+    },
+    {
+      "name": "login_err_timeout",
+      "value": "登录等待超时，请重新开始登录"
+    },
+    {
+      "name": "action_continue_cleanup",
+      "value": "继续清理"
+    },
+    {
+      "name": "state_disconnecting",
+      "value": "正在断开…"
+    },
+    {
+      "name": "state_disconnecting_detail",
+      "value": "正在确认本机隧道与连接已停止"
+    },
+    {
+      "name": "state_connected_stale_detail",
+      "value": "数据通道保持连接，控制面暂时不可达"
+    },
+    {
+      "name": "device_unknown",
+      "value": "未知"
+    },
+    {
+      "name": "toast_delete_stale",
+      "value": "设备状态已过期，请等连接刷新后再删除"
+    },
+    {
+      "name": "toast_delete_cached",
+      "value": "缓存设备不能删除，请先获取最新设备列表"
+    },
+    {
+      "name": "toast_delete_unknown",
+      "value": "设备在线状态未知，暂不能删除"
+    },
+    {
+      "name": "toast_delete_online",
+      "value": "设备当前在线，不能删除"
+    },
+    {
+      "name": "toast_delete_unknown_result",
+      "value": "删除结果未能确认，请稍后刷新设备列表查看"
+    },
+    {
+      "name": "toast_delete_still_exists",
+      "value": "删除超时后查询到设备仍存在，请稍后重试"
+    },
+    {
+      "name": "toast_delete_busy",
+      "value": "该设备正在删除中"
+    },
+    {
+      "name": "toast_delete_binding_required",
+      "value": "API 凭据未绑定当前账户，请重新配置"
+    },
+    {
+      "name": "toast_delete_session",
+      "value": "登录状态已变化，删除已取消"
+    },
+    {
+      "name": "toast_delete_self",
+      "value": "不能删除本机设备"
+    },
+    {
+      "name": "dialog_open_failed",
+      "value": "无法打开弹窗，请重试"
+    },
+    {
+      "name": "about_dialog_failed",
+      "value": "无法打开声明，请重试"
+    },
+    {
+      "name": "toast_api_clear_cleanup_failed",
+      "value": "凭据清除未完全成功，请重试"
+    },
+    {
+      "name": "connection_error_network",
+      "value": "网络不可用，请检查网络后重试"
+    },
+    {
+      "name": "connection_error_timeout",
+      "value": "连接超时，请重试"
+    },
+    {
+      "name": "connection_error_vpn_denied",
+      "value": "系统 VPN 授权被拒绝"
+    },
+    {
+      "name": "connection_error_vpn_occupied",
+      "value": "已有其他 VPN 占用"
+    },
+    {
+      "name": "connection_error_vpn_failed",
+      "value": "无法启动 VPN，请重试"
+    },
+    {
+      "name": "connection_error_disconnect_failed",
+      "value": "断开清理未完成，请点按开关重试"
+    },
+    {
+      "name": "connection_error_core_lost",
+      "value": "连接核心失去响应，正在恢复"
+    },
+    {
+      "name": "connection_error_signout_failed",
+      "value": "退出未完成，请重试"
+    },
+    {
+      "name": "connection_error_address",
+      "value": "本机 tailnet 地址无效，请重新连接"
+    },
+    {
+      "name": "connection_error_unknown",
+      "value": "连接出现异常，请重试"
+    },
+    {
+      "name": "devices_a11y_unknown",
+      "value": "%s，状态未知，%s"
+    },
+    {
+      "name": "settings_api_needs_rebind",
+      "value": "需重新绑定"
+    },
+    {
+      "name": "toast_identity_backup_cancelled",
+      "value": "账户或状态已变化，备份已取消"
+    },
+    {
+      "name": "toast_identity_restore_cancelled",
+      "value": "账户或状态已变化，恢复已取消"
     }
   ]
 }

@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { promptAction, window } from '@kit.ArkUI';
 import { showAppToast, dialogMaterial } from '../common/Popup';
 import { localized } from '../common/I18n';
+import { parseAuthUrl } from '../common/AuthUrl';
 import { initialSnapshot, LoginStage, MeshSnapshot } from '../engine/MeshTypes';
 import { MeshStore } from '../engine/MeshStore';
 
@@ -22,15 +23,30 @@ export struct LoginPage {
   private dialogId: number = -1;
   private dialogGeneration: number = 0;
   private dialogWidthVp: number = 320;
+  private disposed: boolean = false;
+  private pageGeneration: number = 0;
 
   aboutToAppear(): void {
+    this.pageGeneration++;
+    this.disposed = false;
     this.snapshot = this.store.getSnapshot();
     this.store.subscribe(this.onSnapshot);
   }
 
   aboutToDisappear(): void {
+    this.disposed = true;
+    this.pageGeneration++;
     this.store.unsubscribe(this.onSnapshot);
     this.closeAuthKeyDialog();
+  }
+
+  private isPageCurrent(generation: number): boolean {
+    return !this.disposed && this.pageGeneration === generation;
+  }
+
+  private isAuthDialogCurrent(pageGeneration: number, dialogGeneration: number): boolean {
+    return this.isPageCurrent(pageGeneration) && this.dialogOpen &&
+      this.dialogGeneration === dialogGeneration;
   }
 
   private async editorWidth(): Promise<number> {
@@ -51,7 +67,7 @@ export struct LoginPage {
   }
 
   private openAuthKeyDialog(): void {
-    if (this.dialogOpen || this.snapshot.loginStage !== LoginStage.SignedOut) {
+    if (this.disposed || this.dialogOpen || this.snapshot.loginStage !== LoginStage.SignedOut) {
       return;
     }
     this.keyValue = '';
@@ -83,8 +99,16 @@ export struct LoginPage {
         keyboardAvoidMode: KeyboardAvoidMode.DEFAULT,
         onDidDisappear: () => {
           if (generation === this.dialogGeneration) {
+            // 弹窗被系统关闭或取消后清空敏感输入，并让在途提交失效。
+            if (this.keySubmitting) {
+              this.store.cancelAuthKeyLogin();
+            }
+            this.dialogGeneration++;
             this.dialogOpen = false;
             this.dialogId = -1;
+            this.keyValue = '';
+            this.keyError = '';
+            this.keySubmitting = false;
           }
         }
       };
@@ -106,16 +130,25 @@ export struct LoginPage {
         }
       }
     } catch (error) {
+      console.error('[Login] open auth key dialog failed: ' + (error as Error).message);
       if (generation === this.dialogGeneration) {
+        this.dialogGeneration++;
         this.dialogOpen = false;
         this.dialogId = -1;
+        this.keyValue = '';
+        this.keyError = '';
+        this.keySubmitting = false;
+        if (!this.disposed) {
+          showAppToast(this.getUIContext(), $r('app.string.login_err_dialog'));
+        }
       }
-      console.error('[Login] open auth key dialog failed: ' + (error as Error).message);
-      showAppToast(this.getUIContext(), $r('app.string.login_err_dialog'));
     }
   }
 
   private closeAuthKeyDialog(): void {
+    if (this.keySubmitting) {
+      this.store.cancelAuthKeyLogin();
+    }
     this.dialogGeneration++;
     const id = this.dialogId;
     this.dialogId = -1;
@@ -136,7 +169,7 @@ export struct LoginPage {
   }
 
   private async submitAuthKey(): Promise<void> {
-    if (this.keySubmitting) {
+    if (this.keySubmitting || this.snapshot.cleanupPending) {
       return;
     }
     const ui = this.getUIContext();
@@ -149,10 +182,15 @@ export struct LoginPage {
       this.keyError = localized(ui, $r('app.string.login_err_format'));
       return;
     }
+    const pageGen = this.pageGeneration;
+    const dialogGen = this.dialogGeneration;
     this.keySubmitting = true;
     this.keyError = '';
     try {
       const outcome = await this.store.signInWithAuthKey(trimmed);
+      if (!this.isAuthDialogCurrent(pageGen, dialogGen)) {
+        return;
+      }
       if (!outcome.ok) {
         let messageRes: Resource = $r('app.string.login_err_failed');
         if (outcome.message === 'empty') {
@@ -163,16 +201,41 @@ export struct LoginPage {
           messageRes = $r('app.string.login_err_rejected');
         } else if (outcome.message === 'network') {
           messageRes = $r('app.string.login_err_network');
+        } else if (outcome.message === 'timeout') {
+          messageRes = $r('app.string.login_err_timeout');
+        } else if (outcome.message === 'cleanup_pending') {
+          messageRes = $r('app.string.login_err_cleanup_pending');
         }
         this.keyError = localized(ui, messageRes);
         return;
       }
       this.closeAuthKeyDialog();
     } catch (error) {
-      this.keyError = localized(ui, $r('app.string.login_err_failed'));
+      if (this.isAuthDialogCurrent(pageGen, dialogGen)) {
+        this.keyError = localized(ui, $r('app.string.login_err_failed'));
+      }
     } finally {
-      this.keySubmitting = false;
+      if (this.isAuthDialogCurrent(pageGen, dialogGen)) {
+        this.keySubmitting = false;
+      }
     }
+  }
+
+  private async retryCleanup(): Promise<void> {
+    const ui = this.getUIContext();
+    const pageGen = this.pageGeneration;
+    const ok = await this.store.retryPendingCleanup();
+    if (!this.isPageCurrent(pageGen)) {
+      return;
+    }
+    if (!ok) {
+      showAppToast(ui, $r('app.string.login_err_cleanup_pending'));
+    }
+  }
+
+  private authHost(): string {
+    const parsed = parseAuthUrl(this.snapshot.authUrl);
+    return parsed !== null ? parsed.host : '';
   }
 
   private loginErrorText(): string {
@@ -187,8 +250,20 @@ export struct LoginPage {
     if (code === 'authkey_rejected') {
       return localized(ui, $r('app.string.login_err_rejected'));
     }
-    if (code === 'network' || code === 'timeout' || code === 'connection_reset') {
+    if (code === 'network' || code === 'connection_reset') {
       return localized(ui, $r('app.string.login_err_network'));
+    }
+    if (code === 'timeout') {
+      return localized(ui, $r('app.string.login_err_timeout'));
+    }
+    if (code === 'cleanup_pending') {
+      return localized(ui, $r('app.string.login_err_cleanup_pending'));
+    }
+    if (code === 'invalid_url') {
+      return localized(ui, $r('app.string.login_err_invalid_url'));
+    }
+    if (code === 'open_link') {
+      return localized(ui, $r('app.string.login_err_open_link'));
     }
     return localized(ui, $r('app.string.login_err_failed'));
   }
@@ -201,54 +276,62 @@ export struct LoginPage {
         .fontColor($r('app.color.text_muted'))
         .textAlign(TextAlign.Center)
         .margin({ bottom: 4 })
-      if (this.snapshot.loginError.length > 0) {
+      if (this.snapshot.loginError.length > 0 && !this.snapshot.cleanupPending) {
         Text(this.loginErrorText())
           .fontSize(12.5)
           .fontColor($r('app.color.danger'))
           .textAlign(TextAlign.Center)
       }
-      Button($r('app.string.login_browser'), { type: ButtonType.Capsule })
+      if (this.snapshot.cleanupPending) {
+        Column({ space: 8 }) {
+          Text($r('app.string.login_err_cleanup_pending'))
+            .fontSize(12.5)
+            .lineHeight(18)
+            .fontColor($r('app.color.danger'))
+            .textAlign(TextAlign.Center)
+          Button($r('app.string.action_continue_cleanup'), { type: ButtonType.Capsule })
+            .width('100%')
+            .height(46)
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+            .backgroundColor($r('app.color.ghost_button_bg'))
+            .border({ width: 1, color: $r('app.color.ghost_button_border') })
+            .onClick(() => {
+              void this.retryCleanup();
+            })
+        }
         .width('100%')
-        .height(50)
-        .fontSize(16)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.brand_on'))
-        .backgroundColor($r('app.color.brand_signal'))
-        .onClick(() => {
-          this.store.startBrowserAuth();
-        })
-      Button($r('app.string.login_authkey'), { type: ButtonType.Capsule })
-        .width('100%')
-        .height(50)
-        .fontSize(16)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.text_primary'))
-        .backgroundColor($r('app.color.ghost_button_bg'))
-        .border({ width: 1, color: $r('app.color.ghost_button_border') })
-        .onClick(() => {
-          this.openAuthKeyDialog();
-        })
+      } else {
+        Button($r('app.string.login_browser'), { type: ButtonType.Capsule })
+          .width('100%')
+          .height(50)
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.brand_on'))
+          .backgroundColor($r('app.color.brand_signal'))
+          .onClick(() => {
+            this.store.startBrowserAuth();
+          })
+        Button($r('app.string.login_authkey'), { type: ButtonType.Capsule })
+          .width('100%')
+          .height(50)
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.ghost_button_bg'))
+          .border({ width: 1, color: $r('app.color.ghost_button_border') })
+          .onClick(() => {
+            this.openAuthKeyDialog();
+          })
+      }
     }
     .width('100%')
   }
 
-  /** 从授权链接中提取主机名用于展示，让用户确认是在官方域名下登录。 */
+  /** 授权域名与按钮使用同一校验结果，只展示官方 HTTPS 主机。 */
   private authDomain(): string {
-    const url = this.snapshot.authUrl;
-    if (!url.startsWith('https://')) {
-      return '';
-    }
-    const rest = url.substring('https://'.length);
-    let end = rest.length;
-    const slash = rest.indexOf('/');
-    if (slash >= 0 && slash < end) {
-      end = slash;
-    }
-    const query = rest.indexOf('?');
-    if (query >= 0 && query < end) {
-      end = query;
-    }
-    return rest.substring(0, end);
+    return this.authHost();
   }
 
   @Builder
@@ -272,6 +355,14 @@ export struct LoginPage {
         .fontColor($r('app.color.text_secondary'))
         .textAlign(TextAlign.Center)
 
+      if (this.snapshot.loginError.length > 0) {
+        Text(this.loginErrorText())
+          .fontSize(12.5)
+          .lineHeight(18)
+          .fontColor($r('app.color.danger'))
+          .textAlign(TextAlign.Center)
+      }
+
       if (this.authDomain().length > 0) {
         Text($r('app.string.login_waiting_domain', this.authDomain()))
           .fontSize(11.5)
@@ -291,7 +382,7 @@ export struct LoginPage {
         .textAlign(TextAlign.Center)
         .margin({ top: 2 })
 
-      if (this.snapshot.authUrl.length > 0) {
+      if (this.authHost().length > 0) {
         Button($r('app.string.login_web_external'), { type: ButtonType.Capsule })
           .width('100%')
           .height(44)
@@ -300,7 +391,7 @@ export struct LoginPage {
           .fontColor($r('app.color.brand_on'))
           .backgroundColor($r('app.color.brand_signal'))
           .onClick(() => {
-            this.store.openAuthExternally();
+            void this.store.openAuthExternally();
           })
       }
 

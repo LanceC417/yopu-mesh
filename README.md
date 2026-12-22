@@ -42,6 +42,7 @@ AppScope/     应用级配置与图标
 entry/        ArkTS 入口模块（UI + VPN Extension + NAPI 层）
 rust-core/    Rust 核心（tailscale-rs C ABI 封装；patches/ 为上游补丁）
 scripts/      构建脚本（拉取固定 rev 上游、应用补丁、构建 arm64 静态库）
+tests/        客户端离线回归与系统能力替身
 docs/         立项任务卡与设计文档
 website/      官网静态站点（Vue 3 + Vite）
 ```
@@ -56,7 +57,7 @@ website/      官网静态站点（Vue 3 + Vite）
    ./scripts/build-rust.sh
    ```
 
-2. 构建 HAP（需要本地签名配置；签名材料不入库）：
+2. 构建 HAP。未配置签名时生成未签名包，签名材料不入库。
 
    ```bash
    export DEVECO_SDK_HOME=/Applications/DevEco-Studio.app/Contents/sdk
@@ -65,25 +66,23 @@ website/      官网静态站点（Vue 3 + Vite）
    "$NODE" "$HV" --mode module -p product=default -p module=entry@default -p buildMode=debug assembleHap --no-daemon
    ```
 
-   release 构建（`buildMode=release`）开启 ArkTS 混淆配置 `entry/build-profile.json5`。
+   Release 构建（`buildMode=release`）开启 ArkTS 混淆。构建后运行 `node scripts/check-release-contracts.mjs`，用本次生成的名称映射核对 NAPI、Rust 状态、设备缓存和外部 API。跨语言接口及持久化字段有增减时同步更新 `entry/obfuscation-rules.txt`。
 
-3. 运行 Rust 单元测试（纯函数，可在宿主机执行）：
+3. 在项目根目录运行宿主机回归。先按第 1 步准备上游和补丁。Node 套件使用本地 TypeScript，可用 `YMESH_TS_JS` 指定 DevEco Studio 自带的 `typescript.js`。
 
    ```bash
-   cd rust-core && cargo +1.98.1 test
+   cargo +1.98.1 test --manifest-path rust-core/Cargo.toml --locked --no-fail-fast
+   node tests/regression/run.mjs
+   node docs/review-probes.mjs
    ```
+
+   测试使用合成身份和本地系统能力替身。真机联网、系统授权、后台回收和跨进程文件锁另见[客户端修复验证记录](docs/客户端修复验证记录.md)。
 
 ### 上游补丁维护
 
-修改上游行为时：先在 `.upstream/tailscale-rs` 编辑并验证，然后重新生成补丁（注意 `0002` 只含 netmon.rs）：
+`scripts/build-rust.sh` 会重置上游工作树到固定提交，再按文件名顺序严格应用补丁。先保存自己的上游改动。当前 `0001` 提供客户端所需接口，`0002` 适配鸿蒙网络监测，`0003` 让主动刷新返回同一响应中的本机、用户资料和对端列表。`0004` 提供本次注册的首份实时响应，供首次确认消费一次。超时、过期或字段不完整时仍主动查询。磁盘缓存不能确认连接。
 
-```bash
-cd .upstream/tailscale-rs
-git diff -- src/lib.rs src/config/mod.rs crates/ts_runtime crates/control_plane/ts_control/src crates/net/underlay/ts_derp/src crates/net/protocol/ts_tunnel/src crates/net/underlay/ts_netmon ':(exclude)crates/net/underlay/ts_netmon/src/netmon.rs' > ../../rust-core/patches/0001-upstream-peers-and-profile.patch
-git diff -- crates/net/underlay/ts_netmon/src/netmon.rs > ../../rust-core/patches/0002-ohos-disable-rtnetlink-netmon.patch
-```
-
-构建脚本每次都会把 `.upstream` 重置到固定 rev 并严格应用补丁，确保产物与补丁文件一致。
+`0003`、`0004` 与 `0001` 修改了相同文件。维护补丁时，在独立上游副本中应用目标补丁之前的所有补丁并暂存，再应用目标补丁、编辑并用 `git diff` 导出该层增量。将所有补丁从固定提交重放一次，确认没有重复应用。
 
 ## 许可证
 

@@ -3,28 +3,35 @@ import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
+import { isSafeIdText } from '../common/OpId';
+import { isValidHostname, isValidTunAddress } from '../common/VpnParams';
 
 const TAG = 'YMeshWarm';
 const DOMAIN = 0x0000;
 const MAX_CLIENTS: number = 4;
 const MAX_BUFFER_CHARS: number = 4096;
-const MAX_LINE_CHARS: number = 1024;
+const MAX_LINE_CHARS: number = 512;
+const MAX_REQUEST_ID: number = 32;
+const MAX_OP_ID: number = 64;
 
-/** 扩展进程侧的命令处理器：connect / disconnect / release 等（不含请求 ID）。 */
+/** 扩展进程侧的命令处理器。noteIncoming 在命令入队时立即通知最新连接意图，以便中止在途旧操作。 */
 export interface WarmCommandHandler {
-  handleCommand(command: string): Promise<string>;
+  noteIncoming(opId: string, head: string): void;
+  handleCommand(command: string, opId: string): Promise<string>;
 }
 
 interface QueuedCommand {
   client: socket.LocalSocketConnection;
   id: string;
+  opId: string;
   command: string;
 }
 
 /**
  * VPN 扩展进程内的本地 socket 服务：接收 UI 的请求并按行回复。
- * 线路格式：`<请求ID> <命令>\n` -> `<请求ID> <回复>\n`；请求 ID 用于让客户端丢弃超时后的迟到回复。
- * 仅接受沙箱内（同应用 filesDir）连接，同时限制客户端数量、缓冲长度与命令长度，按 UTF-8 编解码。
+ * 线路格式：`<请求ID> <操作ID> <命令> [参数...]\n` -> `<请求ID> <回复>\n`。
+ * 请求 ID 用于匹配回复；操作 ID 贯穿 UI → 扩展 → Rust 用于判断意图新旧与本次挂载归属。
+ * 仅接受沙箱内（同应用 filesDir）连接，同时限制客户端数量、缓冲长度、命令长度、opId 格式与命令白名单。
  */
 export class WarmSocketServer {
   private server: socket.LocalSocketServer;
@@ -45,7 +52,13 @@ export class WarmSocketServer {
 
   async start(): Promise<void> {
     await this.cleanup();
-    await this.server.listen({ address: this.socketPath });
+    try {
+      await this.server.listen({ address: this.socketPath });
+    } catch (error) {
+      const err = error as BusinessError;
+      hilog.error(DOMAIN, TAG, 'listen failed code=%{public}d', err.code);
+      throw new Error('listen_failed');
+    }
     this.server.on('connect', (client: socket.LocalSocketConnection) => {
       if (this.clients.size >= MAX_CLIENTS) {
         hilog.warn(DOMAIN, TAG, 'too many clients, rejecting connection');
@@ -65,6 +78,8 @@ export class WarmSocketServer {
         client.off('message');
         this.clients.delete(client.clientId);
         this.buffers.delete(client.clientId);
+        // 客户端断开后丢弃其尚未执行的排队命令，避免旧 UI 的迟到命令影响新操作。
+        this.queue = this.queue.filter((item: QueuedCommand) => item.client.clientId !== client.clientId);
       });
     });
   }
@@ -91,20 +106,6 @@ export class WarmSocketServer {
     this.buffers.set(client.clientId, merged.subarray(offset));
   }
 
-  private isSafeId(id: string): boolean {
-    if (id.length < 1 || id.length > 32) {
-      return false;
-    }
-    for (let i = 0; i < id.length; i++) {
-      const code = id.charCodeAt(i);
-      const alpha = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-      if (!alpha && code !== 95 && code !== 45) {
-        return false;
-      }
-    }
-    return true;
-  }
-
   private sanitizeReply(reply: string): string {
     let out = '';
     for (let i = 0; i < reply.length && out.length < 512; i++) {
@@ -112,6 +113,42 @@ export class WarmSocketServer {
       out += (code === 10 || code === 13) ? ' ' : reply.charAt(i);
     }
     return out;
+  }
+
+  /** 验证命令格式与白名单，返回规范化命令，非法返回 null 并给出错误码。 */
+  private validateCommand(raw: string): string | null {
+    const parts: string[] = [];
+    let start = 0;
+    for (let i = 0; i <= raw.length; i++) {
+      if (i === raw.length || raw.charCodeAt(i) === 32) {
+        if (i > start) {
+          parts.push(raw.substring(start, i));
+        } else if (i < raw.length) {
+          // 连续空格视为非法。
+          return null;
+        }
+        start = i + 1;
+      }
+    }
+    if (parts.length === 0) {
+      return null;
+    }
+    const head = parts[0];
+    if (head === 'ping' || head === 'refresh' || head === 'inspect' || head === 'disconnect' || head === 'release') {
+      return parts.length === 1 ? head : null;
+    }
+    if (head === 'connect') {
+      if (parts.length !== 3) {
+        return null;
+      }
+      const address = parts[1];
+      const hostname = parts[2];
+      if (!isValidTunAddress(address) || !isValidHostname(hostname)) {
+        return null;
+      }
+      return 'connect ' + address + ' ' + hostname;
+    }
+    return null;
   }
 
   private handleLine(client: socket.LocalSocketConnection, lineBytes: Uint8Array): void {
@@ -128,31 +165,51 @@ export class WarmSocketServer {
       this.closeClient(client);
       return;
     }
-    const space = line.indexOf(' ');
-    let id = '0';
-    let command = line;
-    if (space > 0) {
-      id = line.substring(0, space);
-      command = line.substring(space + 1).trim();
-    }
-    if (!this.isSafeId(id) || command.length === 0) {
+    const firstSpace = line.indexOf(' ');
+    if (firstSpace <= 0) {
       void this.sendLine(client, '0 ERR:protocol');
       return;
     }
-    this.queue.push({ client: client, id: id, command: command });
+    const id = line.substring(0, firstSpace);
+    const rest = line.substring(firstSpace + 1);
+    const secondSpace = rest.indexOf(' ');
+    if (secondSpace <= 0) {
+      void this.sendLine(client, '0 ERR:protocol');
+      return;
+    }
+    const opId = rest.substring(0, secondSpace);
+    const rawCommand = rest.substring(secondSpace + 1).trim();
+    if (!isSafeIdText(id, MAX_REQUEST_ID) || !isSafeIdText(opId, MAX_OP_ID) || rawCommand.length === 0) {
+      void this.sendLine(client, (isSafeIdText(id, MAX_REQUEST_ID) ? id : '0') + ' ERR:protocol');
+      return;
+    }
+    const command = this.validateCommand(rawCommand);
+    if (command === null) {
+      void this.sendLine(client, id + ' ERR:args');
+      return;
+    }
+    const head = command.indexOf(' ') > 0 ? command.substring(0, command.indexOf(' ')) : command;
+    if (head === 'connect' || head === 'disconnect' || head === 'release') {
+      // 先更新最新意图（立即作废旧操作），再入队串行执行。
+      this.handler.noteIncoming(opId, head);
+    }
+    this.queue.push({ client: client, id: id, opId: opId, command: command });
     if (!this.working) {
       void this.drain();
     }
   }
 
   private async drain(): Promise<void> {
+    if (this.working) {
+      return;
+    }
     this.working = true;
     try {
       while (this.queue.length > 0) {
         const item = this.queue.shift() as QueuedCommand;
         let reply = 'ERR:failed';
         try {
-          reply = await this.handler.handleCommand(item.command);
+          reply = await this.handler.handleCommand(item.command, item.opId);
         } catch (error) {
           reply = 'ERR:failed';
         }
@@ -180,6 +237,7 @@ export class WarmSocketServer {
   private closeClient(client: socket.LocalSocketConnection): void {
     this.clients.delete(client.clientId);
     this.buffers.delete(client.clientId);
+    this.queue = this.queue.filter((item: QueuedCommand) => item.client.clientId !== client.clientId);
     try {
       client.off('message');
       client.off('close');

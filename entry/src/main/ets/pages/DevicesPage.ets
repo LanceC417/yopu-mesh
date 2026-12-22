@@ -6,7 +6,9 @@ import { controlButtonModifier, navigationTitleOptions } from '../common/Surface
 import {
   ConnectionState,
   DeviceKind,
+  DevicePresence,
   initialSnapshot,
+  LoginStage,
   MeshDevice,
   MeshSnapshot
 } from '../engine/MeshTypes';
@@ -41,6 +43,177 @@ struct DetailInfoRowView {
   }
 }
 
+/** 列表行数据模型：以稳定设备 ID 复用行组件，字段变化通过 @ObjectLink 原位刷新。 */
+@Observed
+class DeviceRowModel {
+  id: string = '';
+  name: string = '';
+  kind: DeviceKind = DeviceKind.Computer;
+  ip: string = '';
+  presence: DevicePresence = DevicePresence.Unknown;
+  fromCache: boolean = false;
+  latencyMs: number = -1;
+  isSelf: boolean = false;
+  isFirst: boolean = false;
+  isLast: boolean = false;
+}
+
+/** 设备列表行：仅依赖 @ObjectLink 模型，排序/改名/换 IP/延迟变化时原位刷新而不是整行重建。 */
+@Component
+struct DeviceRowView {
+  @ObjectLink model: DeviceRowModel;
+  onOpen: (deviceId: string) => void = () => {};
+
+  private icon(kind: DeviceKind): Resource {
+    if (kind === DeviceKind.Nas) {
+      return $r('sys.symbol.archivebox_fill');
+    }
+    if (kind === DeviceKind.Phone) {
+      return $r('sys.symbol.phone_fill');
+    }
+    if (kind === DeviceKind.Tablet) {
+      return $r('sys.symbol.pad_fill');
+    }
+    return $r('sys.symbol.computer_fill');
+  }
+
+  private isOnline(): boolean {
+    return this.model.presence === DevicePresence.Online;
+  }
+
+  private statusText(): Resource {
+    if (this.model.presence === DevicePresence.Online) {
+      return $r('app.string.device_online');
+    }
+    if (this.model.presence === DevicePresence.Offline) {
+      return $r('app.string.device_offline');
+    }
+    return $r('app.string.device_unknown');
+  }
+
+  private latencyText(): string {
+    if (this.model.presence !== DevicePresence.Online || this.model.latencyMs < 0) {
+      return '—';
+    }
+    return this.model.latencyMs + ' ms';
+  }
+
+  private a11y(): string {
+    const ui = this.getUIContext();
+    if (this.model.presence === DevicePresence.Online) {
+      if (this.model.latencyMs >= 0) {
+        return localized(ui, $r('app.string.devices_a11y_online'), this.model.name, this.model.latencyMs, this.model.ip);
+      }
+      return localized(ui, $r('app.string.devices_a11y_online_simple'), this.model.name, this.model.ip);
+    }
+    if (this.model.presence === DevicePresence.Unknown) {
+      return localized(ui, $r('app.string.devices_a11y_unknown'), this.model.name, this.model.ip);
+    }
+    return localized(ui, $r('app.string.devices_a11y_offline'), this.model.name, this.model.ip);
+  }
+
+  build() {
+    Column() {
+      Column() {
+        Row({ space: 10 }) {
+          Row() {
+            SymbolGlyph(this.icon(this.model.kind))
+              .fontSize(17)
+              .fontColor([this.isOnline() ? $r('app.color.text_primary') : $r('app.color.text_muted')])
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(10)
+          .backgroundColor($r('app.color.icon_bg'))
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+
+          Column({ space: 2 }) {
+            Row({ space: 6 }) {
+              Text(this.model.name)
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.isOnline() ? $r('app.color.text_primary') : $r('app.color.text_secondary'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1)
+              if (this.model.isSelf) {
+                Text($r('app.string.device_this'))
+                  .fontSize(10)
+                  .fontColor($r('app.color.brand_soft_text'))
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(8)
+                  .backgroundColor($r('app.color.brand_tint_bg'))
+                  .border({ width: 1, color: $r('app.color.brand_tint_border') })
+                  .flexShrink(0)
+              }
+            }
+            .alignItems(VerticalAlign.Center)
+            Text(this.model.ip)
+              .fontSize(11)
+              .letterSpacing(-0.1)
+              .fontColor($r('app.color.text_muted'))
+              .maxLines(1)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Column({ space: 2 }) {
+            Row({ space: 4 }) {
+              Row()
+                .width(5)
+                .height(5)
+                .borderRadius(3)
+                .backgroundColor(this.isOnline() ? $r('app.color.brand_signal') : $r('app.color.dot_offline'))
+              Text(this.statusText())
+                .fontSize(11)
+                .fontColor(this.isOnline() ? $r('app.color.brand_soft_text') : $r('app.color.text_muted'))
+            }
+            .alignItems(VerticalAlign.Center)
+            Text(this.latencyText())
+              .fontSize(10.5)
+              .fontColor($r('app.color.text_muted'))
+          }
+          .alignItems(HorizontalAlign.End)
+
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(14)
+            .fontColor([$r('app.color.text_faint')])
+        }
+        .width('100%')
+        .height(64)
+        .padding({ left: 12, right: 10 })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.onOpen(this.model.id);
+        })
+        .accessibilityGroup(true)
+        .accessibilityText(this.a11y())
+        .accessibilityDescription($r('app.string.devices_a11y_hint'))
+        .focusable(true)
+
+        if (!this.model.isLast) {
+          Divider()
+            .color($r('app.color.hairline'))
+            .strokeWidth(1)
+            .margin({ left: 56, right: 12 })
+        }
+      }
+      .width('100%')
+      .backgroundColor($r('app.color.surface_card'))
+      .borderRadius({
+        topLeft: this.model.isFirst ? 16 : 0,
+        topRight: this.model.isFirst ? 16 : 0,
+        bottomLeft: this.model.isLast ? 16 : 0,
+        bottomRight: this.model.isLast ? 16 : 0
+      })
+      .clip(true)
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16 })
+  }
+}
+
 /** 主界面「设备」：固定透光顶栏（Logo + 网络名 + 设置入口）、连接状态卡（含连接开关）、设备列表与详情/设置/关于导航栈。 */
 @Component
 export struct DevicesPage {
@@ -53,20 +226,78 @@ export struct DevicesPage {
   @State aboutOpen: boolean = false;
   @State selectedDeviceId: string = '';
   @State copiedDeviceId: string = '';
+  @State rowModels: DeviceRowModel[] = [];
   private readonly store: MeshStore = MeshStore.getInstance();
   private readonly navStack: NavPathStack = new NavPathStack();
   private readonly titleOptions: NavigationTitleOptions = navigationTitleOptions();
   private readonly onSnapshot: (snapshot: MeshSnapshot) => void = (snapshot: MeshSnapshot): void => {
     this.snapshot = snapshot;
+    this.syncRowModels(snapshot.devices);
   };
   private copyTimer: number = -1;
+  private pageGeneration: number = 0;
+  private pageActive: boolean = false;
+  private deleteOpSeq: number = 0;
 
   aboutToAppear(): void {
+    this.pageGeneration++;
+    this.pageActive = true;
     this.snapshot = this.store.getSnapshot();
+    this.syncRowModels(this.snapshot.devices);
     this.store.subscribe(this.onSnapshot);
   }
 
+  private isPageCurrent(generation: number): boolean {
+    return this.pageActive && this.pageGeneration === generation;
+  }
+
+  private currentDeviceById(deviceId: string): MeshDevice | null {
+    const list = this.snapshot.devices;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === deviceId) {
+        return list[i];
+      }
+    }
+    return null;
+  }
+
+  private syncRowModels(devices: MeshDevice[]): void {
+    if (devices.length === 0) {
+      if (this.rowModels.length !== 0) {
+        this.rowModels = [];
+      }
+      return;
+    }
+    const existing: Map<string, DeviceRowModel> = new Map();
+    for (let i = 0; i < this.rowModels.length; i++) {
+      existing.set(this.rowModels[i].id, this.rowModels[i]);
+    }
+    const next: DeviceRowModel[] = [];
+    for (let i = 0; i < devices.length; i++) {
+      const d = devices[i];
+      let model = existing.get(d.id);
+      if (model === undefined) {
+        model = new DeviceRowModel();
+        model.id = d.id;
+      }
+      model.name = d.name;
+      model.kind = d.kind;
+      model.ip = d.ip;
+      model.presence = d.presence;
+      model.fromCache = d.fromCache;
+      model.latencyMs = d.latencyMs;
+      model.isSelf = d.isSelf === true;
+      model.isFirst = i === 0;
+      model.isLast = i === devices.length - 1;
+      next.push(model);
+    }
+    this.rowModels = next;
+  }
+
   aboutToDisappear(): void {
+    this.pageActive = false;
+    this.pageGeneration++;
+    this.deleteOpSeq++;
     this.store.unsubscribe(this.onSnapshot);
     if (this.copyTimer >= 0) {
       clearTimeout(this.copyTimer);
@@ -74,78 +305,118 @@ export struct DevicesPage {
     }
   }
 
-  private headerHeight(): number {
-    return this.safeTop + TITLE_ROW_HEIGHT;
-  }
-
   private onTogglePower(): void {
     if (this.snapshot.connection === ConnectionState.Connected) {
       this.store.setConnected(false);
     } else if (this.snapshot.connection === ConnectionState.Connecting) {
       this.store.cancelConnect();
+    } else if (this.snapshot.connection === ConnectionState.Disconnecting) {
+      // 断开清理失败时再次点按重试断开（不会新建连接）。
+      this.store.setConnected(false);
     } else {
       this.store.setConnected(true);
     }
   }
 
-  private stateLabel(): Resource {
-    if (this.snapshot.connection === ConnectionState.Connected) {
+  private stateLabel(state: ConnectionState): Resource {
+    if (state === ConnectionState.Connected) {
       return $r('app.string.state_connected');
     }
-    if (this.snapshot.connection === ConnectionState.Connecting) {
+    if (state === ConnectionState.Connecting) {
       return $r('app.string.state_connecting');
+    }
+    if (state === ConnectionState.Disconnecting) {
+      return $r('app.string.state_disconnecting');
     }
     return $r('app.string.state_disconnected');
   }
 
-  private stateDetail(): Resource {
-    if (this.snapshot.connection === ConnectionState.Connected) {
+  private stateDetail(state: ConnectionState): Resource {
+    if (state === ConnectionState.Connected) {
+      if (this.snapshot.connectionStale) {
+        return $r('app.string.state_connected_stale_detail');
+      }
       return $r('app.string.state_connected_detail');
     }
-    if (this.snapshot.connection === ConnectionState.Connecting) {
+    if (state === ConnectionState.Connecting) {
       if (this.snapshot.connectionCached) {
         return $r('app.string.state_connecting_confirming');
       }
       return $r('app.string.state_connecting_detail');
     }
+    if (state === ConnectionState.Disconnecting) {
+      return $r('app.string.state_disconnecting_detail');
+    }
     return $r('app.string.state_disconnected_detail');
   }
 
-  private stateTitleColor(): ResourceColor {
-    if (this.snapshot.connection === ConnectionState.Connected) {
+  private stateErrorText(): string {
+    const code = this.snapshot.connectionError;
+    if (code.length === 0) {
+      return '';
+    }
+    let res: Resource = $r('app.string.connection_error_unknown');
+    if (code === 'network') {
+      res = $r('app.string.connection_error_network');
+    } else if (code === 'timeout') {
+      res = $r('app.string.connection_error_timeout');
+    } else if (code === 'vpn_denied') {
+      res = $r('app.string.connection_error_vpn_denied');
+    } else if (code === 'vpn_occupied') {
+      res = $r('app.string.connection_error_vpn_occupied');
+    } else if (code === 'vpn_failed') {
+      res = $r('app.string.connection_error_vpn_failed');
+    } else if (code === 'disconnect_failed') {
+      res = $r('app.string.connection_error_disconnect_failed');
+    } else if (code === 'core_lost') {
+      res = $r('app.string.connection_error_core_lost');
+    } else if (code === 'signout_failed') {
+      res = $r('app.string.connection_error_signout_failed');
+    } else if (code === 'address') {
+      res = $r('app.string.connection_error_address');
+    }
+    return localized(this.getUIContext(), res);
+  }
+
+  private stateTitleColor(state: ConnectionState): ResourceColor {
+    if (state === ConnectionState.Connected) {
       return $r('app.color.brand_white');
     }
-    if (this.snapshot.connection === ConnectionState.Connecting) {
+    if (state === ConnectionState.Connecting ||
+      state === ConnectionState.Disconnecting) {
       return $r('app.color.state_connecting_title');
     }
     return $r('app.color.text_secondary');
   }
 
-  private stateDotColor(): ResourceColor {
-    if (this.snapshot.connection === ConnectionState.Connected) {
+  private stateDotColor(state: ConnectionState): ResourceColor {
+    if (state === ConnectionState.Connected) {
       return $r('app.color.brand_signal');
     }
-    if (this.snapshot.connection === ConnectionState.Connecting) {
+    if (state === ConnectionState.Connecting ||
+      state === ConnectionState.Disconnecting) {
       return $r('app.color.state_connecting_dot');
     }
     return $r('app.color.dot_offline');
   }
 
-  private stateBorderColor(): ResourceColor {
-    if (this.snapshot.connection === ConnectionState.Connected) {
+  private stateBorderColor(state: ConnectionState): ResourceColor {
+    if (state === ConnectionState.Connected) {
       return $r('app.color.state_connected_border');
     }
-    if (this.snapshot.connection === ConnectionState.Connecting) {
+    if (state === ConnectionState.Connecting ||
+      state === ConnectionState.Disconnecting) {
       return $r('app.color.state_connecting_border');
     }
     return $r('app.color.state_offline_border');
   }
 
-  private stateGradient(): Array<[ResourceColor, number]> {
-    if (this.snapshot.connection === ConnectionState.Connected) {
+  private stateGradient(state: ConnectionState): Array<[ResourceColor, number]> {
+    if (state === ConnectionState.Connected) {
       return [[$r('app.color.state_grad_connected'), 0.0], [$r('app.color.state_grad_end'), 1.0]];
     }
-    if (this.snapshot.connection === ConnectionState.Connecting) {
+    if (state === ConnectionState.Connecting ||
+      state === ConnectionState.Disconnecting) {
       return [[$r('app.color.state_grad_connecting'), 0.0], [$r('app.color.state_grad_end'), 1.0]];
     }
     return [[$r('app.color.state_grad_offline'), 0.0], [$r('app.color.state_grad_end'), 1.0]];
@@ -155,7 +426,7 @@ export struct DevicesPage {
     let count = 0;
     const devices = this.snapshot.devices;
     for (let i = 0; i < devices.length; i++) {
-      if (devices[i].online) {
+      if (devices[i].presence === DevicePresence.Online) {
         count++;
       }
     }
@@ -179,15 +450,21 @@ export struct DevicesPage {
   /** 顶栏标题：Tailscale 用户名（邮箱），过长省略，不挤压右侧设置按钮。 */
   /** 断开连接只让本机离线；其他设备保留最近一次从控制面拿到的真实状态与延迟。 */
   private deviceStatusText(device: MeshDevice): Resource {
-    return device.online ? $r('app.string.device_online') : $r('app.string.device_offline');
+    if (device.presence === DevicePresence.Online) {
+      return $r('app.string.device_online');
+    }
+    if (device.presence === DevicePresence.Offline) {
+      return $r('app.string.device_offline');
+    }
+    return $r('app.string.device_unknown');
   }
 
   private deviceShowsOnline(device: MeshDevice): boolean {
-    return device.online;
+    return device.presence === DevicePresence.Online;
   }
 
   private deviceLatencyText(device: MeshDevice): string {
-    if (!device.online || device.latencyMs < 0) {
+    if (device.presence !== DevicePresence.Online || device.latencyMs < 0) {
       return '—';
     }
     return device.latencyMs + ' ms';
@@ -213,6 +490,14 @@ export struct DevicesPage {
     if (device.isSelf === true) {
       return;
     }
+    if (!this.store.canDeleteDevice(device)) {
+      showAppToast(ui, $r('app.string.toast_delete_stale'));
+      return;
+    }
+    const pageGen = this.pageGeneration;
+    const opSeq = ++this.deleteOpSeq;
+    const guardToken = this.store.deleteGuardToken();
+    const stableId = device.stableId;
     const confirmed = await showConfirmDialog(ui, {
       title: $r('app.string.delete_device_title'),
       message: $r('app.string.delete_device_message_named', device.name, device.ip),
@@ -220,28 +505,60 @@ export struct DevicesPage {
       confirmText: $r('app.string.delete_device'),
       confirmColor: $r('app.color.danger')
     });
-    if (!confirmed) {
+    if (!confirmed || !this.isPageCurrent(pageGen) || opSeq !== this.deleteOpSeq) {
+      return;
+    }
+    // 确认后复核页面、操作代次与账号/网络/会话/凭据上下文；目标必须仍是同一稳定 ID 且可删除。
+    const currentTarget = this.currentDeviceById(device.id);
+    if (this.store.deleteGuardToken() !== guardToken || currentTarget === null ||
+      currentTarget.stableId !== stableId || !this.store.canDeleteDevice(currentTarget)) {
+      showAppToast(ui, $r('app.string.toast_delete_stale'));
       return;
     }
     const result = await this.store.deleteDevice(device.id);
+    if (!this.isPageCurrent(pageGen) || opSeq !== this.deleteOpSeq ||
+      this.store.deleteGuardToken() !== guardToken) {
+      return;
+    }
+    if (this.snapshot.loginStage !== LoginStage.SignedIn) {
+      return;
+    }
     if (result === 'ok') {
       showAppToast(ui, $r('app.string.toast_device_deleted'));
-      this.navStack.pop();
+      if (this.detailOpen && this.selectedDeviceId === device.id) {
+        this.navStack.pop();
+      }
       return;
     }
+    let res: Resource = $r('app.string.toast_delete_failed');
     if (result === 'no_credentials') {
-      showAppToast(ui, $r('app.string.toast_api_not_configured'));
-      return;
+      res = $r('app.string.toast_api_not_configured');
+    } else if (result === 'binding_required') {
+      res = $r('app.string.toast_delete_binding_required');
+    } else if (result === 'unauthorized' || result === 'forbidden') {
+      res = $r('app.string.toast_delete_unauthorized');
+    } else if (result === 'network') {
+      res = $r('app.string.toast_delete_network');
+    } else if (result === 'stale') {
+      res = $r('app.string.toast_delete_stale');
+    } else if (result === 'cached') {
+      res = $r('app.string.toast_delete_cached');
+    } else if (result === 'unknown') {
+      res = $r('app.string.toast_delete_unknown');
+    } else if (result === 'online') {
+      res = $r('app.string.toast_delete_online');
+    } else if (result === 'busy') {
+      res = $r('app.string.toast_delete_busy');
+    } else if (result === 'still_exists') {
+      res = $r('app.string.toast_delete_still_exists');
+    } else if (result === 'unknown_result') {
+      res = $r('app.string.toast_delete_unknown_result');
+    } else if (result === 'self') {
+      res = $r('app.string.toast_delete_self');
+    } else if (result === 'session') {
+      res = $r('app.string.toast_delete_session');
     }
-    if (result === 'unauthorized' || result === 'forbidden') {
-      showAppToast(ui, $r('app.string.toast_delete_unauthorized'));
-      return;
-    }
-    if (result === 'network') {
-      showAppToast(ui, $r('app.string.toast_delete_network'));
-      return;
-    }
-    showAppToast(ui, $r('app.string.toast_delete_failed'));
+    showAppToast(ui, res);
   }
 
   private deviceIcon(kind: DeviceKind): Resource {
@@ -257,17 +574,16 @@ export struct DevicesPage {
     return $r('sys.symbol.computer_fill');
   }
 
-  private deviceKey(device: MeshDevice): string {
-    return device.id + ':' + (device.online ? '1' : '0') + ':' + device.latencyMs;
-  }
-
   private deviceA11y(device: MeshDevice): string {
     const ui = this.getUIContext();
-    if (device.online) {
+    if (device.presence === DevicePresence.Online) {
       if (device.latencyMs >= 0) {
         return localized(ui, $r('app.string.devices_a11y_online'), device.name, device.latencyMs, device.ip);
       }
       return localized(ui, $r('app.string.devices_a11y_online_simple'), device.name, device.ip);
+    }
+    if (device.presence === DevicePresence.Unknown) {
+      return localized(ui, $r('app.string.devices_a11y_unknown'), device.name, device.ip);
     }
     return localized(ui, $r('app.string.devices_a11y_offline'), device.name, device.ip);
   }
@@ -292,6 +608,16 @@ export struct DevicesPage {
     this.selectedDeviceId = device.id;
     this.detailOpen = true;
     this.navStack.pushPathByName('device', '');
+  }
+
+  private openDeviceById(deviceId: string): void {
+    const devices = this.snapshot.devices;
+    for (let i = 0; i < devices.length; i++) {
+      if (devices[i].id === deviceId) {
+        this.openDevice(devices[i]);
+        return;
+      }
+    }
   }
 
   private openSettings(): void {
@@ -403,7 +729,7 @@ export struct DevicesPage {
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .height(this.headerHeight())
+    .height(TITLE_ROW_HEIGHT + this.safeTop)
     .padding({ left: 16, right: 10, top: this.safeTop })
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
@@ -412,8 +738,7 @@ export struct DevicesPage {
   @Builder
   SettingsTitle() {
     Column() {
-      Row({ space: 6 }) {
-        this.BackButton()
+      Row() {
         Text($r('app.string.common_settings'))
           .fontSize(20)
           .fontWeight(FontWeight.Bold)
@@ -428,8 +753,7 @@ export struct DevicesPage {
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .height(this.headerHeight())
-    .padding({ top: this.safeTop })
+    .height(TITLE_ROW_HEIGHT)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
   }
@@ -437,8 +761,7 @@ export struct DevicesPage {
   @Builder
   AboutTitle() {
     Column() {
-      Row({ space: 6 }) {
-        this.BackButton()
+      Row() {
         Text($r('app.string.common_about'))
           .fontSize(20)
           .fontWeight(FontWeight.Bold)
@@ -453,8 +776,7 @@ export struct DevicesPage {
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .height(this.headerHeight())
-    .padding({ top: this.safeTop })
+    .height(TITLE_ROW_HEIGHT)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
   }
@@ -462,8 +784,7 @@ export struct DevicesPage {
   @Builder
   DetailTitle() {
     Column() {
-      Row({ space: 6 }) {
-        this.BackButton()
+      Row() {
         Text($r('app.string.common_device_detail'))
           .fontSize(20)
           .fontWeight(FontWeight.Bold)
@@ -478,14 +799,13 @@ export struct DevicesPage {
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .height(this.headerHeight())
-    .padding({ top: this.safeTop })
+    .height(TITLE_ROW_HEIGHT)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
   }
 
   @Builder
-  StateSection() {
+  StateSection(state: ConnectionState) {
     Column() {
       Row({ space: 8 }) {
         Column() {
@@ -494,26 +814,34 @@ export struct DevicesPage {
               .width(8)
               .height(8)
               .borderRadius(4)
-              .backgroundColor(this.stateDotColor())
-            Text(this.stateLabel())
+              .backgroundColor(this.stateDotColor(state))
+            Text(this.stateLabel(state))
               .fontSize(28)
               .fontWeight(FontWeight.Bold)
-              .fontColor(this.stateTitleColor())
+              .fontColor(this.stateTitleColor(state))
           }
           .alignItems(VerticalAlign.Center)
 
-          Text(this.stateDetail())
+          Text(this.stateDetail(state))
             .fontSize(12)
             .lineHeight(18)
             .fontColor($r('app.color.text_secondary'))
             .padding({ left: 17 })
             .margin({ top: 3 })
+          if (this.stateErrorText().length > 0) {
+            Text(this.stateErrorText())
+              .fontSize(11.5)
+              .lineHeight(17)
+              .fontColor($r('app.color.danger'))
+              .padding({ left: 17 })
+              .margin({ top: 3 })
+          }
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
         PowerSwitch({
-          connection: this.snapshot.connection,
+          connection: state,
           onToggle: (): void => {
             this.onTogglePower();
           }
@@ -523,11 +851,11 @@ export struct DevicesPage {
       .alignItems(VerticalAlign.Center)
       .padding({ left: 18, right: 12, top: 15, bottom: 17 })
       .borderRadius(18)
-      .border({ width: 1, color: this.stateBorderColor() })
-      .linearGradient({ angle: 135, colors: this.stateGradient() })
+      .border({ width: 1, color: this.stateBorderColor(state) })
+      .linearGradient({ angle: 135, colors: this.stateGradient(state) })
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: this.headerHeight() + 8 })
+    .padding({ left: 16, right: 16, top: TITLE_ROW_HEIGHT + this.safeTop + 8 })
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -549,108 +877,6 @@ export struct DevicesPage {
     .width('100%')
     .padding({ left: 20, right: 20, top: 16, bottom: 8 })
     .alignItems(VerticalAlign.Center)
-  }
-
-  @Builder
-  DeviceRow(device: MeshDevice, index: number) {
-    Column() {
-      Column() {
-        Row({ space: 10 }) {
-          Row() {
-            SymbolGlyph(this.deviceIcon(device.kind))
-              .fontSize(17)
-              .fontColor([this.deviceShowsOnline(device) ? $r('app.color.text_primary') : $r('app.color.text_muted')])
-          }
-          .width(34)
-          .height(34)
-          .borderRadius(10)
-          .backgroundColor($r('app.color.icon_bg'))
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-
-          Column({ space: 2 }) {
-            Row({ space: 6 }) {
-              Text(device.name)
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.deviceShowsOnline(device) ? $r('app.color.text_primary') : $r('app.color.text_secondary'))
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .flexShrink(1)
-              if (device.isSelf === true) {
-                Text($r('app.string.device_this'))
-                  .fontSize(10)
-                  .fontColor($r('app.color.brand_soft_text'))
-                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                  .borderRadius(8)
-                  .backgroundColor($r('app.color.brand_tint_bg'))
-                  .border({ width: 1, color: $r('app.color.brand_tint_border') })
-                  .flexShrink(0)
-              }
-            }
-            .alignItems(VerticalAlign.Center)
-            Text(device.ip)
-              .fontSize(11)
-              .letterSpacing(-0.1)
-              .fontColor($r('app.color.text_muted'))
-              .maxLines(1)
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-
-          Column({ space: 2 }) {
-            Row({ space: 4 }) {
-              Row()
-                .width(5)
-                .height(5)
-                .borderRadius(3)
-                .backgroundColor(this.deviceShowsOnline(device) ? $r('app.color.brand_signal') : $r('app.color.dot_offline'))
-              Text(this.deviceStatusText(device))
-                .fontSize(11)
-                .fontColor(this.deviceShowsOnline(device) ? $r('app.color.brand_soft_text') : $r('app.color.text_muted'))
-            }
-            .alignItems(VerticalAlign.Center)
-            Text(this.deviceLatencyText(device))
-              .fontSize(10.5)
-              .fontColor($r('app.color.text_muted'))
-          }
-          .alignItems(HorizontalAlign.End)
-
-          SymbolGlyph($r('sys.symbol.chevron_right'))
-            .fontSize(14)
-            .fontColor([$r('app.color.text_faint')])
-        }
-        .width('100%')
-        .height(64)
-        .padding({ left: 12, right: 10 })
-        .alignItems(VerticalAlign.Center)
-        .onClick(() => {
-          this.openDevice(device);
-        })
-        .accessibilityGroup(true)
-        .accessibilityText(this.deviceA11y(device))
-        .accessibilityDescription($r('app.string.devices_a11y_hint'))
-        .focusable(true)
-
-        if (index < this.snapshot.devices.length - 1) {
-          Divider()
-            .color($r('app.color.hairline'))
-            .strokeWidth(1)
-            .margin({ left: 56, right: 12 })
-        }
-      }
-      .width('100%')
-      .backgroundColor($r('app.color.surface_card'))
-      .borderRadius({
-        topLeft: index === 0 ? 16 : 0,
-        topRight: index === 0 ? 16 : 0,
-        bottomLeft: index === this.snapshot.devices.length - 1 ? 16 : 0,
-        bottomRight: index === this.snapshot.devices.length - 1 ? 16 : 0
-      })
-      .clip(true)
-    }
-    .width('100%')
-    .padding({ left: 16, right: 16 })
   }
 
   @Builder
@@ -731,7 +957,16 @@ export struct DevicesPage {
     Stack({ alignContent: Alignment.Top }) {
       List() {
         ListItem() {
-          this.StateSection()
+          // 仅在状态切换时重建这一张卡，避免 ListItem 继续复用过渡态的渐变和开关。
+          if (this.snapshot.connection === ConnectionState.Connected) {
+            this.StateSection(ConnectionState.Connected)
+          } else if (this.snapshot.connection === ConnectionState.Connecting) {
+            this.StateSection(ConnectionState.Connecting)
+          } else if (this.snapshot.connection === ConnectionState.Disconnecting) {
+            this.StateSection(ConnectionState.Disconnecting)
+          } else {
+            this.StateSection(ConnectionState.Disconnected)
+          }
         }
         ListItem() {
           this.SectionHeader()
@@ -745,11 +980,16 @@ export struct DevicesPage {
             }
           }
         } else {
-          ForEach(this.snapshot.devices, (device: MeshDevice, index: number) => {
+          ForEach(this.rowModels, (model: DeviceRowModel) => {
             ListItem() {
-              this.DeviceRow(device, index)
+              DeviceRowView({
+                model: model,
+                onOpen: (deviceId: string): void => {
+                  this.openDeviceById(deviceId);
+                }
+              })
             }
-          }, (device: MeshDevice): string => this.deviceKey(device))
+          }, (model: DeviceRowModel): string => model.id)
         }
       }
       .width('100%')
@@ -908,7 +1148,7 @@ export struct DevicesPage {
       Column({ space: 16 }) {
         if (this.currentDevice() !== null) {
           this.DetailBody(this.currentDevice() as MeshDevice)
-          if (!(this.currentDevice() as MeshDevice).online && (this.currentDevice() as MeshDevice).isSelf !== true) {
+          if (this.store.canDeleteDevice(this.currentDevice() as MeshDevice)) {
             Button($r('app.string.delete_device'), { type: ButtonType.Capsule })
               .width('100%')
               .height(46)
@@ -930,7 +1170,7 @@ export struct DevicesPage {
       }
       .width('100%')
       .constraintSize({ maxWidth: PAGE_MAX_WIDTH })
-      .padding({ left: 16, right: 16, top: this.headerHeight() + 8, bottom: this.safeBottom + 24 })
+      .padding({ left: 16, right: 16, top: TITLE_ROW_HEIGHT + 8, bottom: this.safeBottom + 24 })
       .alignItems(HorizontalAlign.Center)
     }
     .width('100%')
@@ -940,17 +1180,19 @@ export struct DevicesPage {
     .align(Alignment.Top)
   }
 
+  // 顶部避让由子页整体承担，原生返回键与标题同高，整个页面的背景仍延伸到状态栏。
   @Builder
   PageMap(name: string) {
     if (name === 'device') {
       NavDestination() {
         this.DeviceDetailPage()
       }
-      .title({ builder: this.DetailTitle, height: this.headerHeight() }, this.titleOptions)
-      .hideBackButton(true)
+      .title({ builder: this.DetailTitle, height: TITLE_ROW_HEIGHT }, this.titleOptions)
       .hideToolBar(true)
+      .safeAreaPadding({ top: this.safeTop })
       .backgroundColor($r('app.color.app_background'))
       .onHidden(() => {
+        this.deleteOpSeq++;
         this.detailOpen = false;
       })
     } else if (name === 'settings') {
@@ -961,9 +1203,9 @@ export struct DevicesPage {
           }
         })
       }
-      .title({ builder: this.SettingsTitle, height: this.headerHeight() }, this.titleOptions)
-      .hideBackButton(true)
+      .title({ builder: this.SettingsTitle, height: TITLE_ROW_HEIGHT }, this.titleOptions)
       .hideToolBar(true)
+      .safeAreaPadding({ top: this.safeTop })
       .backgroundColor($r('app.color.app_background'))
       .onHidden(() => {
         this.settingsOpen = false;
@@ -972,9 +1214,9 @@ export struct DevicesPage {
       NavDestination() {
         AboutPage()
       }
-      .title({ builder: this.AboutTitle, height: this.headerHeight() }, this.titleOptions)
-      .hideBackButton(true)
+      .title({ builder: this.AboutTitle, height: TITLE_ROW_HEIGHT }, this.titleOptions)
       .hideToolBar(true)
+      .safeAreaPadding({ top: this.safeTop })
       .backgroundColor($r('app.color.app_background'))
       .onHidden(() => {
         this.aboutOpen = false;
@@ -988,16 +1230,16 @@ export struct DevicesPage {
         this.DevicesRoot()
       }
       .mode(NavigationMode.Stack)
-      .title({ builder: this.RootTitle, height: this.headerHeight() }, this.titleOptions)
+      .title({ builder: this.RootTitle, height: TITLE_ROW_HEIGHT + this.safeTop }, this.titleOptions)
       .titleMode(NavigationTitleMode.Mini)
       .hideBackButton(true)
       .hideToolBar(true)
       .navDestination(this.PageMap)
       .width('100%')
       .height('100%')
-      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
       .backgroundColor(Color.Transparent)
     }
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .width('100%')
     .height('100%')
     .linearGradient({

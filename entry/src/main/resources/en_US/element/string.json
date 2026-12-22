@@ -607,6 +607,218 @@
     {
       "name": "state_connecting_confirming",
       "value": "Local session restored; confirming online status"
+    },
+    {
+      "name": "toast_vpn_denied",
+      "value": "System VPN authorization was denied; connection stopped"
+    },
+    {
+      "name": "toast_vpn_occupied",
+      "value": "Another VPN is active (e.g. ClashH). Turn it off before connecting."
+    },
+    {
+      "name": "toast_tun_address_invalid",
+      "value": "Couldn't determine a valid local tailnet address. Reconnect or sign in again."
+    },
+    {
+      "name": "toast_disconnect_failed",
+      "value": "Disconnect cleanup didn't finish. Tap the switch to retry."
+    },
+    {
+      "name": "toast_connection_lost",
+      "value": "Connection lost. Trying to recover."
+    },
+    {
+      "name": "toast_signout_failed",
+      "value": "Sign-out failed: connection or background task didn't stop. Please retry."
+    },
+    {
+      "name": "toast_signout_cleanup_pending",
+      "value": "Signed out, but local cleanup is incomplete. Please continue cleanup."
+    },
+    {
+      "name": "toast_signout_cleanup_done",
+      "value": "Local cleanup completed."
+    },
+    {
+      "name": "toast_identity_restore_release_failed",
+      "value": "Restore failed: couldn't confirm the extension and background task stopped. Retry."
+    },
+    {
+      "name": "toast_identity_restore_busy",
+      "value": "Another identity or account operation is in progress; restore cancelled."
+    },
+    {
+      "name": "toast_api_clear_failed",
+      "value": "Failed to clear API credentials. Please retry."
+    },
+    {
+      "name": "settings_api_verify_first",
+      "value": "Connect successfully to verify the current account before saving API credentials."
+    },
+    {
+      "name": "api_issue_binding_required",
+      "value": "Re-enter credentials for the current account"
+    },
+    {
+      "name": "api_issue_migration_failed",
+      "value": "Old credential migration incomplete; reconfigure or clear"
+    },
+    {
+      "name": "api_issue_migration_conflict",
+      "value": "Conflicting old credentials found; clear and reconfigure"
+    },
+    {
+      "name": "api_issue_secure_unavailable",
+      "value": "System secure storage unavailable; try again later"
+    },
+    {
+      "name": "api_issue_clear_failed",
+      "value": "Credential clearing incomplete; please retry"
+    },
+    {
+      "name": "login_err_cleanup_pending",
+      "value": "Previous sign-out cleanup is incomplete. Continue cleanup first."
+    },
+    {
+      "name": "login_err_invalid_url",
+      "value": "Invalid authorization link; refused to open."
+    },
+    {
+      "name": "login_err_open_link",
+      "value": "Couldn't open the system browser. Please retry."
+    },
+    {
+      "name": "login_err_timeout",
+      "value": "Sign-in timed out. Please start again."
+    },
+    {
+      "name": "action_continue_cleanup",
+      "value": "Continue cleanup"
+    },
+    {
+      "name": "state_disconnecting",
+      "value": "Disconnecting…"
+    },
+    {
+      "name": "state_disconnecting_detail",
+      "value": "Confirming the local tunnel and connection have stopped"
+    },
+    {
+      "name": "state_connected_stale_detail",
+      "value": "Data channel stays up; control plane is temporarily unreachable"
+    },
+    {
+      "name": "device_unknown",
+      "value": "Unknown"
+    },
+    {
+      "name": "toast_delete_stale",
+      "value": "Device state is stale. Refresh the connection before deleting."
+    },
+    {
+      "name": "toast_delete_cached",
+      "value": "Cached devices can't be deleted. Refresh the device list first."
+    },
+    {
+      "name": "toast_delete_unknown",
+      "value": "Device presence is unknown; deletion is not allowed."
+    },
+    {
+      "name": "toast_delete_online",
+      "value": "The device is online and can't be deleted."
+    },
+    {
+      "name": "toast_delete_unknown_result",
+      "value": "Delete result unknown. Refresh the device list later to verify."
+    },
+    {
+      "name": "toast_delete_still_exists",
+      "value": "Delete timed out and the device still exists. Try again later."
+    },
+    {
+      "name": "toast_delete_busy",
+      "value": "This device is already being deleted."
+    },
+    {
+      "name": "toast_delete_binding_required",
+      "value": "API credentials aren't bound to the current account. Reconfigure them."
+    },
+    {
+      "name": "toast_delete_session",
+      "value": "Session changed; delete cancelled."
+    },
+    {
+      "name": "toast_delete_self",
+      "value": "You can't delete this device."
+    },
+    {
+      "name": "dialog_open_failed",
+      "value": "Couldn't open the dialog. Please retry."
+    },
+    {
+      "name": "about_dialog_failed",
+      "value": "Couldn't open notices. Please retry."
+    },
+    {
+      "name": "toast_api_clear_cleanup_failed",
+      "value": "Credential clearing incomplete; please retry."
+    },
+    {
+      "name": "connection_error_network",
+      "value": "Network unavailable. Check your network and retry."
+    },
+    {
+      "name": "connection_error_timeout",
+      "value": "Connection timed out. Please retry."
+    },
+    {
+      "name": "connection_error_vpn_denied",
+      "value": "System VPN authorization denied"
+    },
+    {
+      "name": "connection_error_vpn_occupied",
+      "value": "Another VPN is active"
+    },
+    {
+      "name": "connection_error_vpn_failed",
+      "value": "Couldn't start VPN. Please retry."
+    },
+    {
+      "name": "connection_error_disconnect_failed",
+      "value": "Disconnect cleanup incomplete; tap the switch to retry"
+    },
+    {
+      "name": "connection_error_core_lost",
+      "value": "Connection core stopped responding; recovering"
+    },
+    {
+      "name": "connection_error_signout_failed",
+      "value": "Sign-out incomplete; please retry"
+    },
+    {
+      "name": "connection_error_address",
+      "value": "Local tailnet address invalid; reconnect"
+    },
+    {
+      "name": "connection_error_unknown",
+      "value": "Connection error; please retry"
+    },
+    {
+      "name": "devices_a11y_unknown",
+      "value": "%s, presence unknown, %s"
+    },
+    {
+      "name": "settings_api_needs_rebind",
+      "value": "Needs rebind"
+    },
+    {
+      "name": "toast_identity_backup_cancelled",
+      "value": "Account or state changed; backup cancelled"
+    },
+    {
+      "name": "toast_identity_restore_cancelled",
+      "value": "Account or state changed; restore cancelled"
     }
   ]
 }

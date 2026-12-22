@@ -1,0 +1,104 @@
+--- a/crates/ts_runtime/src/control_runner.rs
++++ b/crates/ts_runtime/src/control_runner.rs
+@@ -23,6 +23,8 @@
+ };
+ 
+ 
++type InitialMap = tokio::sync::oneshot::Receiver<(std::time::Instant, Arc<StateUpdate>)>;
++
+ /// Actor responsible for maintaining the connection to control.
+ ///
+ /// This actor is responsible for proxying the map response stream onto the message bus.
+@@ -41,6 +43,8 @@
+     /// Incremented by every `GoOffline` so an in-flight `GoOnline` dial cannot resurrect the
+     /// registration after the node went offline.
+     online_epoch: u64,
++    // Owned by this registration only. Disk replay never writes to this channel.
++    initial_map: Option<InitialMap>,
+     /// Control HTTP/2 connection kept idle while offline so `GoOnline` can re-register without
+     /// a full TLS/Noise redial; dropped if re-registration fails.
+     idle_conn: Option<HttpConn>,
+@@ -132,6 +136,7 @@
+ 
+     async fn handle(&mut self, _: GoOffline, _ctx: &mut Context<Self, Self::Reply>) {
+         self.online_epoch = self.online_epoch.wrapping_add(1);
++        self.initial_map = None;
+         self.online_retry = 0;
+         if let Some(handle) = self.map_stream.take() {
+             handle.abort();
+@@ -352,6 +357,7 @@
+             pending_node_requests: Default::default(),
+             registration_started,
+             online_epoch: 0,
++            initial_map: None,
+             idle_conn,
+             online_retry: 0,
+             map_stream: None,
+@@ -435,6 +441,15 @@
+         }
+ 
+         deleg
++    }
++
++    /// Hand off once, without blocking the actor while the stream starts.
++    #[message(ctx)]
++    pub fn take_initial_map(
++        &mut self,
++        ctx: &mut Context<Self, DelegatedReply<Option<InitialMap>>>,
++    ) -> DelegatedReply<Option<InitialMap>> {
++        ctx.reply(self.initial_map.take())
+     }
+ 
+     /// Actively request a fresh netmap to pick up admin-side changes (e.g. device rename).
+@@ -645,11 +660,20 @@
+             .await
+             .unwrap();
+ 
++        let (tx, rx) = tokio::sync::oneshot::channel();
++        self.initial_map = Some(rx);
++        let mut first = Some(tx);
+         let stream = map_stream_cached(
+             reader,
+             self.params.config.netmap_cache_path.clone(),
+         )
+-        .map(Arc::new);
++        .map(move |update| {
++            let update = Arc::new(update);
++            if let Some(tx) = first.take() {
++                drop(tx.send((std::time::Instant::now(), update.clone())));
++            }
++            update
++        });
+ 
+         let handle = ctx.actor_ref().attach_stream(stream.boxed(), (), ());
+         self.map_stream = Some(handle.abort_handle());
+--- a/crates/ts_runtime/src/lib.rs
++++ b/crates/ts_runtime/src/lib.rs
+@@ -282,6 +282,7 @@
+     control_runner::SelfNode,
+     control_runner::SelfProfile,
+     control_runner::RefreshNetmap,
++    control_runner::TakeInitialMap,
+     control_runner::AuthUrl,
+     control_runner::GoOffline,
+     control_runner::GoOnline,
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -381,6 +381,17 @@
+         Ok(self.refresh_snapshot().await?.and_then(|update| update.node))
+     }
+ 
++    /// Take the single-use receiver after the control actor opens this registration's stream.
++    pub async fn take_initial_map_receiver(
++        &self,
++    ) -> Result<Option<tokio::sync::oneshot::Receiver<(std::time::Instant, Arc<ts_control::StateUpdate>)>>, Error> {
++        self.runtime()?
++            .ask(ts_runtime::control_runner::TakeInitialMap)
++            .await
++            .map_err(ts_runtime::Error::from)
++            .map_err(Into::into)
++    }
++
+     /// Return only data supplied in this response. Missing fields must not inherit cached values.
+     pub async fn refresh_snapshot(&self) -> Result<Option<ts_control::StateUpdate>, Error> {
+         self.runtime()?

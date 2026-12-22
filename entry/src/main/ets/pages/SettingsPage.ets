@@ -142,7 +142,6 @@ struct InfoCardRow {
 /** 设置页：账号、外观、语言、连接选项、引擎状态与关于入口；由统一导航栈压栈显示。 */
 @Component
 export struct SettingsPage {
-  @StorageProp('safeTop') safeTop: number = 0;
   @StorageProp('safeBottom') safeBottom: number = 0;
   @State snapshot: MeshSnapshot = initialSnapshot();
   onOpenAbout: () => void = () => {};
@@ -150,6 +149,7 @@ export struct SettingsPage {
   private readonly onSnapshot: (snapshot: MeshSnapshot) => void = (snapshot: MeshSnapshot): void => {
     this.snapshot = snapshot;
   };
+  private identityAction: number = 0;
   private signOutBusy: boolean = false;
   @State avatarFailed: boolean = false;
   @State apiDialogOpen: boolean = false;
@@ -158,18 +158,66 @@ export struct SettingsPage {
   @State apiSubmitting: boolean = false;
   private apiDialogId: number = -1;
   private apiDialogGeneration: number = 0;
+  private pageGeneration: number = 0;
+  private pageActive: boolean = false;
 
   aboutToAppear(): void {
+    this.pageGeneration++;
+    this.pageActive = true;
     this.snapshot = this.store.getSnapshot();
     this.store.subscribe(this.onSnapshot);
   }
 
   aboutToDisappear(): void {
+    this.pageActive = false;
+    this.pageGeneration++;
+    this.closeApiDialog();
     this.store.unsubscribe(this.onSnapshot);
   }
 
-  private headerHeight(): number {
-    return this.safeTop + TITLE_ROW_HEIGHT;
+  private isPageCurrent(generation: number): boolean {
+    return this.pageActive && this.pageGeneration === generation;
+  }
+
+  private isApiDialogCurrent(pageGeneration: number, dialogGeneration: number, expectedKey: string): boolean {
+    return this.isPageCurrent(pageGeneration) && this.apiDialogGeneration === dialogGeneration &&
+      this.accountKey(this.snapshot) === expectedKey;
+  }
+
+  private accountKey(snapshot: MeshSnapshot): string {
+    const account = snapshot.account;
+    if (account === null || account.loginName.length === 0 || account.tailnet.length === 0) {
+      return '';
+    }
+    return account.loginName + '|' + account.tailnet;
+  }
+
+  private apiStatusText(): Resource {
+    if (this.snapshot.apiConfigured) {
+      return $r('app.string.settings_api_configured');
+    }
+    if (this.snapshot.apiStored) {
+      return $r('app.string.settings_api_needs_rebind');
+    }
+    return $r('app.string.settings_api_unconfigured');
+  }
+
+  private apiIssueText(): string {
+    const issue = this.snapshot.apiIssue;
+    if (issue.length === 0) {
+      return '';
+    }
+    let res: Resource = $r('app.string.api_issue_binding_required');
+    if (issue === 'migration_failed') {
+      res = $r('app.string.api_issue_migration_failed');
+    } else if (issue === 'migration_conflict') {
+      res = $r('app.string.api_issue_migration_conflict');
+    } else if (issue === 'secure_unavailable') {
+      res = $r('app.string.api_issue_secure_unavailable');
+    } else if (issue === 'clear_failed') {
+      res = $r('app.string.api_issue_clear_failed');
+    }
+    return localized(this.getUIContext(), res);
   }
 
   private accountName(): string {
@@ -202,9 +250,10 @@ export struct SettingsPage {
   }
 
   private async openApiDialog(): Promise<void> {
-    if (this.apiDialogOpen) {
+    if (this.apiDialogOpen || !this.pageActive) {
       return;
     }
+    const pageGen = this.pageGeneration;
     this.apiClientIdInput = '';
     this.apiClientSecretInput = '';
     this.apiSubmitting = false;
@@ -225,8 +274,13 @@ export struct SettingsPage {
         keyboardAvoidMode: KeyboardAvoidMode.DEFAULT,
         onDidDisappear: () => {
           if (generation === this.apiDialogGeneration) {
+            // 系统手势/返回关闭弹窗：与显式关闭一致地清空敏感输入并使在途任务失效。
+            this.apiDialogGeneration++;
             this.apiDialogOpen = false;
             this.apiDialogId = -1;
+            this.apiSubmitting = false;
+            this.apiClientIdInput = '';
+            this.apiClientSecretInput = '';
           }
         }
       };
@@ -238,7 +292,7 @@ export struct SettingsPage {
         options.backgroundBlurStyle = BlurStyle.NONE;
       }
       const id = await this.getUIContext().getPromptAction().openCustomDialog(options);
-      if (generation === this.apiDialogGeneration && this.apiDialogOpen) {
+      if (this.isPageCurrent(pageGen) && generation === this.apiDialogGeneration && this.apiDialogOpen) {
         this.apiDialogId = id;
       } else {
         try {
@@ -248,8 +302,11 @@ export struct SettingsPage {
         }
       }
     } catch (error) {
-      this.apiDialogOpen = false;
-      this.apiDialogId = -1;
+      if (this.isPageCurrent(pageGen) && generation === this.apiDialogGeneration) {
+        this.apiDialogOpen = false;
+        this.apiDialogId = -1;
+        showAppToast(this.getUIContext(), $r('app.string.dialog_open_failed'));
+      }
     }
   }
 
@@ -271,6 +328,9 @@ export struct SettingsPage {
   }
 
   private async clearApiCredentials(): Promise<void> {
+    const pageGen = this.pageGeneration;
+    const dialogGen = this.apiDialogGeneration;
+    const expectedKey = this.accountKey(this.snapshot);
     const confirmed = await showConfirmDialog(this.getUIContext(), {
       title: $r('app.string.settings_api_clear_confirm_title'),
       message: $r('app.string.settings_api_clear_confirm_message'),
@@ -281,11 +341,23 @@ export struct SettingsPage {
     if (!confirmed) {
       return;
     }
-    await this.store.clearApiCredentials();
+    if (!this.isApiDialogCurrent(pageGen, dialogGen, expectedKey)) {
+      return;
+    }
+    const ok = await this.store.clearApiCredentials();
+    if (!this.isApiDialogCurrent(pageGen, dialogGen, expectedKey)) {
+      return;
+    }
+    if (!ok) {
+      showAppToast(this.getUIContext(), $r('app.string.toast_api_clear_failed'));
+      return;
+    }
     this.apiClientIdInput = '';
     this.apiClientSecretInput = '';
     this.closeApiDialog();
-    showAppToast(this.getUIContext(), $r('app.string.toast_api_cleared'));
+    if (this.isPageCurrent(pageGen)) {
+      showAppToast(this.getUIContext(), $r('app.string.toast_api_cleared'));
+    }
   }
 
   private async submitApiCredentials(): Promise<void> {
@@ -298,15 +370,35 @@ export struct SettingsPage {
       showAppToast(this.getUIContext(), $r('app.string.settings_api_incomplete'));
       return;
     }
+    const pageGen = this.pageGeneration;
+    const dialogGen = this.apiDialogGeneration;
+    const expectedKey = this.accountKey(this.snapshot);
     this.apiSubmitting = true;
     try {
-      await this.store.setApiCredentials(clientId, secret);
-      this.closeApiDialog();
-      showAppToast(this.getUIContext(), $r('app.string.toast_api_saved'));
+      const result = await this.store.setApiCredentials(clientId, secret);
+      if (!this.isApiDialogCurrent(pageGen, dialogGen, expectedKey)) {
+        return;
+      }
+      if (result === 'ok') {
+        this.closeApiDialog();
+        if (this.isPageCurrent(pageGen)) {
+          showAppToast(this.getUIContext(), $r('app.string.toast_api_saved'));
+        }
+      } else if (result === 'not_verified' || result === 'not_signed_in') {
+        showAppToast(this.getUIContext(), $r('app.string.settings_api_verify_first'));
+      } else if (result === 'incomplete') {
+        showAppToast(this.getUIContext(), $r('app.string.settings_api_incomplete'));
+      } else {
+        showAppToast(this.getUIContext(), $r('app.string.toast_api_save_failed'));
+      }
     } catch (error) {
-      showAppToast(this.getUIContext(), $r('app.string.toast_api_save_failed'));
+      if (this.isApiDialogCurrent(pageGen, dialogGen, expectedKey)) {
+        showAppToast(this.getUIContext(), $r('app.string.toast_api_save_failed'));
+      }
     } finally {
-      this.apiSubmitting = false;
+      if (this.isApiDialogCurrent(pageGen, dialogGen, expectedKey)) {
+        this.apiSubmitting = false;
+      }
     }
   }
 
@@ -319,6 +411,12 @@ export struct SettingsPage {
   }
 
   private async confirmBackupIdentity(): Promise<void> {
+    if (this.snapshot.loginStage !== LoginStage.SignedIn || this.snapshot.cleanupPending) {
+      showAppToast(this.getUIContext(), $r('app.string.toast_identity_backup_fail'));
+      return;
+    }
+    const pageGen = this.pageGeneration;
+    const expectedKey = this.accountKey(this.snapshot);
     const confirmed = await showConfirmDialog(this.getUIContext(), {
       title: $r('app.string.settings_identity_backup_confirm_title'),
       message: $r('app.string.settings_identity_backup_confirm_message'),
@@ -326,10 +424,18 @@ export struct SettingsPage {
       confirmText: $r('app.string.settings_identity_backup'),
       confirmColor: $r('app.color.brand_signal')
     });
-    if (!confirmed) {
+    if (!confirmed || !this.isPageCurrent(pageGen)) {
       return;
     }
-    const ok = this.store.backupIdentity();
+    if (this.snapshot.loginStage !== LoginStage.SignedIn || this.snapshot.cleanupPending ||
+      this.accountKey(this.snapshot) !== expectedKey) {
+      showAppToast(this.getUIContext(), $r('app.string.toast_identity_backup_cancelled'));
+      return;
+    }
+    const ok = await this.store.backupIdentity(expectedKey);
+    if (!this.isPageCurrent(pageGen) || this.accountKey(this.snapshot) !== expectedKey) {
+      return;
+    }
     showAppToast(this.getUIContext(), $r(ok ? 'app.string.toast_identity_backup_ok' : 'app.string.toast_identity_backup_fail'));
   }
 
@@ -338,6 +444,12 @@ export struct SettingsPage {
       showAppToast(this.getUIContext(), $r('app.string.toast_identity_restore_disconnect'));
       return;
     }
+    if (this.snapshot.cleanupPending) {
+      return;
+    }
+    const action = ++this.identityAction;
+    const pageGen = this.pageGeneration;
+    const expectedKey = this.accountKey(this.snapshot);
     const confirmed = await showConfirmDialog(this.getUIContext(), {
       title: $r('app.string.settings_identity_restore_confirm_title'),
       message: $r('app.string.settings_identity_restore_confirm_message'),
@@ -345,17 +457,47 @@ export struct SettingsPage {
       confirmText: $r('app.string.settings_identity_restore'),
       confirmColor: $r('app.color.danger')
     });
-    if (!confirmed) {
+    if (!confirmed || !this.isPageCurrent(pageGen) || action !== this.identityAction) {
       return;
     }
-    const ok = await this.store.restoreIdentity();
-    showAppToast(this.getUIContext(), $r(ok ? 'app.string.toast_identity_restore_ok' : 'app.string.toast_identity_restore_fail'));
+    if (this.snapshot.loginStage !== LoginStage.SignedIn || this.snapshot.cleanupPending) {
+      return;
+    }
+    if (this.snapshot.connection !== ConnectionState.Disconnected) {
+      showAppToast(this.getUIContext(), $r('app.string.toast_identity_restore_disconnect'));
+      return;
+    }
+    if (this.accountKey(this.snapshot) !== expectedKey) {
+      showAppToast(this.getUIContext(), $r('app.string.toast_identity_restore_cancelled'));
+      return;
+    }
+    const result = await this.store.restoreIdentity(expectedKey);
+    if (!this.isPageCurrent(pageGen) || action !== this.identityAction) {
+      return;
+    }
+    if (this.snapshot.account !== null && this.accountKey(this.snapshot) !== expectedKey) {
+      return;
+    }
+    if (result === 'ok') {
+      showAppToast(this.getUIContext(), $r('app.string.toast_identity_restore_ok'));
+    } else if (result === 'not_disconnected') {
+      showAppToast(this.getUIContext(), $r('app.string.toast_identity_restore_disconnect'));
+    } else if (result === 'busy') {
+      showAppToast(this.getUIContext(), $r('app.string.toast_identity_restore_busy'));
+    } else if (result === 'release_failed') {
+      showAppToast(this.getUIContext(), $r('app.string.toast_identity_restore_release_failed'));
+    } else {
+      showAppToast(this.getUIContext(), $r('app.string.toast_identity_restore_fail'));
+    }
   }
 
   private async confirmSignOut(): Promise<void> {
     if (this.signOutBusy) {
       return;
     }
+    const action = ++this.identityAction;
+    const pageGen = this.pageGeneration;
+    const expectedKey = this.accountKey(this.snapshot);
     const confirmed = await showConfirmDialog(this.getUIContext(), {
       title: $r('app.string.settings_sign_out_title'),
       message: $r('app.string.settings_sign_out_message'),
@@ -363,21 +505,74 @@ export struct SettingsPage {
       confirmText: $r('app.string.settings_sign_out'),
       confirmColor: $r('app.color.danger')
     });
-    if (!confirmed) {
+    if (!confirmed || !this.isPageCurrent(pageGen) || action !== this.identityAction) {
+      return;
+    }
+    if (this.snapshot.loginStage !== LoginStage.SignedIn || this.snapshot.cleanupPending ||
+      this.accountKey(this.snapshot) !== expectedKey) {
       return;
     }
     this.signOutBusy = true;
     try {
-      await this.store.signOut();
+      const ok = await this.store.signOut();
+      if (!this.isPageCurrent(pageGen) || action !== this.identityAction) {
+        return;
+      }
+      if (this.snapshot.account !== null && this.accountKey(this.snapshot) !== expectedKey) {
+        return;
+      }
+      if (!ok) {
+        const cleanup = this.store.getSnapshot().cleanupPending;
+        showAppToast(this.getUIContext(), $r(cleanup ? 'app.string.toast_signout_cleanup_pending' :
+          'app.string.toast_signout_failed'));
+      }
     } finally {
-      this.signOutBusy = false;
+      if (this.isPageCurrent(pageGen)) {
+        this.signOutBusy = false;
+      }
     }
+  }
+
+  private async retryCleanup(): Promise<void> {
+    const pageGen = this.pageGeneration;
+    const ok = await this.store.retryPendingCleanup();
+    if (!this.isPageCurrent(pageGen)) {
+      return;
+    }
+    if (ok) {
+      showAppToast(this.getUIContext(), $r('app.string.toast_signout_cleanup_done'));
+      return;
+    }
+    const cleanup = this.store.getSnapshot().cleanupPending;
+    showAppToast(this.getUIContext(), $r(cleanup ? 'app.string.toast_signout_cleanup_pending' :
+      'app.string.toast_signout_failed'));
   }
 
   @Builder
   AccountSection() {
     Column({ space: 8 }) {
       SectionTitleView({ title: $r('app.string.settings_account') })
+      if (this.snapshot.cleanupPending) {
+        Column({ space: 8 }) {
+          Text($r('app.string.login_err_cleanup_pending'))
+            .width('100%')
+            .fontSize(12.5)
+            .lineHeight(18)
+            .fontColor($r('app.color.danger'))
+          Button($r('app.string.action_continue_cleanup'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .height(38)
+            .fontSize(14)
+            .fontColor($r('app.color.brand_soft_text'))
+            .onClick(() => {
+              void this.retryCleanup();
+            })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 10, bottom: 8 })
+        .backgroundColor($r('app.color.surface_card'))
+        .borderRadius(16)
+        .alignItems(HorizontalAlign.Start)
+      }
       Row({ space: 12 }) {
         Stack() {
           Text(this.accountInitial())
@@ -444,7 +639,7 @@ export struct SettingsPage {
       .clip(true)
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: this.headerHeight() + 8 })
+    .padding({ left: 16, right: 16, top: TITLE_ROW_HEIGHT + 8 })
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -560,8 +755,7 @@ export struct SettingsPage {
             .fontSize(15)
             .fontColor($r('app.color.text_primary'))
           Blank()
-          Text(this.snapshot.apiConfigured ? $r('app.string.settings_api_configured') :
-          $r('app.string.settings_api_unconfigured'))
+          Text(this.apiStatusText())
             .fontSize(13)
             .fontColor(this.snapshot.apiConfigured ? $r('app.color.brand_soft_text') : $r('app.color.text_muted'))
           SymbolGlyph($r('sys.symbol.chevron_right'))
@@ -678,7 +872,16 @@ export struct SettingsPage {
             this.apiClientSecretInput = value;
           })
 
-        if (this.snapshot.apiConfigured) {
+        if (this.apiIssueText().length > 0) {
+          Text(this.apiIssueText())
+            .width('100%')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor($r('app.color.danger'))
+            .textAlign(TextAlign.Start)
+        }
+
+        if (this.snapshot.apiStored || this.snapshot.apiConfigured) {
           Button($r('app.string.settings_api_clear'), { buttonStyle: ButtonStyleMode.TEXTUAL })
             .height(40)
             .fontSize(14)
@@ -830,7 +1033,6 @@ export struct SettingsPage {
 /** 关于页：项目信息、链接与声明；由统一导航栈压栈显示。 */
 @Component
 export struct AboutPage {
-  @StorageProp('safeTop') safeTop: number = 0;
   @StorageProp('safeBottom') safeBottom: number = 0;
   @StorageProp('appLangCode') appLangCode: string = 'zh';
   @State snapshot: MeshSnapshot = initialSnapshot();
@@ -849,11 +1051,8 @@ export struct AboutPage {
   }
 
   aboutToDisappear(): void {
+    this.closeNotices();
     this.store.unsubscribe(this.onSnapshot);
-  }
-
-  private headerHeight(): number {
-    return this.safeTop + TITLE_ROW_HEIGHT;
   }
 
   private coreValue(): Resource {
@@ -986,6 +1185,7 @@ export struct AboutPage {
     } catch (error) {
       this.noticesOpen = false;
       this.noticesDialogId = -1;
+      showAppToast(this.getUIContext(), $r('app.string.about_dialog_failed'));
     }
   }
 
@@ -1128,7 +1328,7 @@ export struct AboutPage {
       }
       .width('100%')
       .constraintSize({ maxWidth: PAGE_MAX_WIDTH })
-      .padding({ left: 16, right: 16, top: this.headerHeight() + 8, bottom: this.safeBottom + 24 })
+      .padding({ left: 16, right: 16, top: TITLE_ROW_HEIGHT + 8, bottom: this.safeBottom + 24 })
     }
     .width('100%')
     .height('100%')

@@ -6,11 +6,15 @@ export struct PowerSwitch {
   @Prop connection: ConnectionState = ConnectionState.Disconnected;
   onToggle: () => void = () => {};
 
+  private inTransition(): boolean {
+    return this.connection === ConnectionState.Connecting || this.connection === ConnectionState.Disconnecting;
+  }
+
   private trackColor(): ResourceColor {
     if (this.connection === ConnectionState.Connected) {
       return $r('app.color.brand_signal');
     }
-    if (this.connection === ConnectionState.Connecting) {
+    if (this.inTransition()) {
       return $r('app.color.state_connecting_dot');
     }
     return $r('app.color.switch_off_bg');
@@ -20,7 +24,7 @@ export struct PowerSwitch {
     if (this.connection === ConnectionState.Connected) {
       return $r('app.color.brand_on');
     }
-    if (this.connection === ConnectionState.Connecting) {
+    if (this.inTransition()) {
       return $r('app.color.switch_thumb_connecting');
     }
     return $r('app.color.switch_thumb');
@@ -30,7 +34,7 @@ export struct PowerSwitch {
     if (this.connection === ConnectionState.Connected) {
       return $r('app.color.switch_border_on');
     }
-    if (this.connection === ConnectionState.Connecting) {
+    if (this.inTransition()) {
       return $r('app.color.switch_border_connecting');
     }
     return $r('app.color.switch_border_off');
@@ -42,6 +46,9 @@ export struct PowerSwitch {
     }
     if (this.connection === ConnectionState.Connecting) {
       return $r('app.string.power_cancel');
+    }
+    if (this.connection === ConnectionState.Disconnecting) {
+      return $r('app.string.state_disconnecting');
     }
     return $r('app.string.power_connect');
   }

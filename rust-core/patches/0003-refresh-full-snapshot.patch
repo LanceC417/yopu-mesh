@@ -1,0 +1,66 @@
+--- a/crates/ts_runtime/src/control_runner.rs
++++ b/crates/ts_runtime/src/control_runner.rs
+@@ -441,8 +441,8 @@
+     #[message(ctx)]
+     pub async fn refresh_netmap(
+         &mut self,
+-        ctx: &mut Context<Self, DelegatedReply<Option<Node>>>,
+-    ) -> DelegatedReply<Option<Node>> {
++        ctx: &mut Context<Self, DelegatedReply<Option<StateUpdate>>>,
++    ) -> DelegatedReply<Option<StateUpdate>> {
+         let RegState::Registered(conn) = &self.state else {
+             return ctx.reply(None);
+         };
+@@ -451,21 +451,25 @@
+         let cache_path = self.params.config.netmap_cache_path.clone();
+         let res = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+             let reader = self
+-                .with_map_request(false, async |req| send_map_request(req, &url, &conn).await)
++                .with_map_request(false, async |mut req| {
++                    // An endpoint update omits peers by default. This request needs a full snapshot.
++                    req.omit_peers = false;
++                    send_map_request(req, &url, &conn).await
++                })
+                 .await
+                 .ok()?;
+             let mut stream = Box::pin(map_stream_cached(reader, cache_path));
+             match tokio::time::timeout(std::time::Duration::from_secs(6), stream.next()).await {
+-                Ok(Some(update)) => Some(update.node),
++                Ok(Some(update)) => Some(update),
+                 _ => None,
+             }
+         })
+         .await;
+         let updated = match res {
+-            Ok(updated) => updated.flatten(),
++            Ok(updated) => updated,
+             Err(_) => None,
+         };
+-        if let Some(node) = &updated {
++        if let Some(node) = updated.as_ref().and_then(|update| update.node.as_ref()) {
+             self.self_node = Some(node.clone());
+         }
+         ctx.reply(updated)
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -137,7 +137,7 @@
+ #[doc(inline)]
+ pub use ts_control::Node as NodeInfo;
+ #[doc(inline)]
+-pub use ts_control::SelfProfile;
++pub use ts_control::{PeerUpdate, SelfProfile};
+ #[doc(inline)]
+ pub use ts_runtime::TunBridge;
+ use ts_netstack_smoltcp::{CreateSocket, netcore::Channel};
+@@ -378,6 +378,11 @@
+ 
+     /// Actively request a fresh netmap from the control server (picks up admin-side edits).
+     pub async fn refresh_netmap(&self) -> Result<Option<NodeInfo>, Error> {
++        Ok(self.refresh_snapshot().await?.and_then(|update| update.node))
++    }
++
++    /// Return only data supplied in this response. Missing fields must not inherit cached values.
++    pub async fn refresh_snapshot(&self) -> Result<Option<ts_control::StateUpdate>, Error> {
+         self.runtime()?
+             .ask(ts_runtime::control_runner::RefreshNetmap)
+             .await

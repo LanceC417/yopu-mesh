@@ -81,6 +81,10 @@ export default class EntryAbility extends UIAbility {
     MeshStore.getInstance().onAppBackground();
   }
 
+  onDestroy(): void {
+    MeshStore.getInstance().onAppDestroyed();
+  }
+
   onWindowStageDestroy(): void {
     if (this.mainWindow !== null) {
       try {
