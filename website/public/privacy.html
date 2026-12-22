@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#060807">
+  <meta name="description" content="了解 YOPU组网如何处理登录、设备信息、VPN 连接及本地身份密钥。">
+  <title>隐私政策 · YOPU组网</title>
+  <link rel="icon" type="image/png" href="/icon-64.png">
+  <style>
+    :root { color-scheme: dark; --bg:#060807; --surface:#0d1410; --text:#eef3ef; --muted:#b4c0b8; --green:#7fe2b3; --line:#26352c; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:16px/1.85 "PingFang SC","HarmonyOS Sans SC","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif; }
+    a { color:var(--green); text-underline-offset:.2em; overflow-wrap:anywhere; }
+    a:focus-visible { outline:2px solid var(--green); outline-offset:4px; }
+    .wrap { width:min(100% - 36px,820px); margin-inline:auto; }
+    header { border-bottom:1px solid var(--line); }
+    header .wrap { min-height:76px; display:flex; justify-content:space-between; align-items:center; gap:16px; }
+    .brand { display:inline-flex; align-items:center; gap:12px; text-decoration:none; color:var(--text); font-weight:650; }
+    .brand img { width:36px; height:36px; border-radius:10px; }
+    main { padding-block:clamp(42px,8vw,88px); }
+    h1,h2,p { margin:0; }
+    h1 { font-size:clamp(34px,6vw,52px); line-height:1.2; letter-spacing:-.03em; margin:10px 0 20px; }
+    .eyebrow { color:var(--green); font-size:13px; font-weight:650; letter-spacing:.12em; }
+    .meta { color:var(--muted); font-size:14px; margin:0 0 26px; }
+    .summary { padding:20px; background:var(--surface); border:1px solid var(--line); border-radius:18px; }
+    section { margin-top:36px; }
+    h2 { font-size:22px; line-height:1.4; margin-bottom:12px; }
+    p,li { color:var(--muted); }
+    strong { color:var(--text); }
+    p + p { margin-top:12px; }
+    ul { padding-left:1.25em; margin:12px 0; }
+    li + li { margin-top:8px; }
+    footer { border-top:1px solid var(--line); padding:22px 0 38px; font-size:14px; }
+    @media(max-width:420px){ body{font-size:15px;} h2{font-size:20px;} header .wrap{min-height:64px;} }
+  </style>
+</head>
+<body>
+  <header><div class="wrap"><a class="brand" href="/"><img src="/icon-128.png" alt="" width="36" height="36">YOPU组网 / YMesh</a><a href="/">返回官网</a></div></header>
+  <main class="wrap">
+    <p class="eyebrow">PRIVACY POLICY</p>
+    <h1>隐私政策</h1>
+    <p class="meta">更新日期：2026年12月22日<br>适用应用：YOPU组网（YMesh） · 开发者：陈少林</p>
+    <p class="summary">YOPU组网是独立开发的第三方 Tailscale 鸿蒙客户端，用来将你的设备加入已有私人网络。本应用不创建独立的 YOPU 账号，也不运营自己的组网协调服务器。与 Tailscale 连接所需的数据由你的设备与相应服务交互；本政策说明其用途、本地保存方式和你的控制选择。</p>
+    <section><h2>一、处理的信息及用途</h2>
+      <ul>
+        <li><strong>登录与账号信息：</strong>你选择通过系统浏览器访问 Tailscale 授权页面，或输入 Tailscale 签发的 Auth Key。应用通过组网服务获得登录名称、显示名称、头像地址、私人网络（tailnet）及本机身份信息，用于完成登录并展示所属网络。第三方浏览器登录和身份提供方的处理遵循各自的政策。</li>
+        <li><strong>设备及网络信息：</strong>使用设备名称或型号等信息生成设备标识，处理本机及获准访问的对端设备名称、节点标识、IP 地址、在线状态、延迟、密钥有效期及网络状态，用于注册节点、建立或恢复连接、显示设备列表和诊断连接。设备和网络信息可能通过组网控制服务与获授权的网络成员交换。</li>
+        <li><strong>密钥及管理凭据：</strong>应用在本机生成和维护节点身份密钥。仅当你主动配置可选的 Tailscale 设备管理 API 凭据时，应用才将客户端 ID 和 Secret 发送到 Tailscale 的 OAuth 接口获取访问令牌，并使用令牌查询或删除你授权管理的设备。</li>
+        <li><strong>本地偏好及诊断：</strong>主题、语言、连接设置、最近连接状态、设备缓存及必要的运行错误信息用于保持界面和连接状态、排查故障。发布代码默认不启用内核文件调试日志；应用不集成自有广告或行为统计功能。</li>
+      </ul>
+    </section>
+    <section><h2>二、系统权限及 VPN</h2>
+      <ul>
+        <li><strong>网络访问（INTERNET）：</strong>登录、访问组网控制服务及已授权的对端设备、按需调用设备管理 API。</li>
+        <li><strong>网络状态（GET_NETWORK_INFO）：</strong>了解网络变化，用于连接状态判断和重连。</li>
+        <li><strong>后台运行（KEEP_BACKGROUND_RUNNING）：</strong>在系统允许的情况下维持用户启动的连接及后台数据传输。</li>
+        <li><strong>系统 VPN 授权：</strong>连接时由 HarmonyOS 提示授权建立私人网络隧道。当前版本仅接管私人网络的 IPv4 地址段 100.64.0.0/10，不提供全局互联网代理、出口节点或 DNS 接管。拒绝或撤销授权后不能建立相应隧道；可随时在应用内断开，或在系统设置中管理 VPN。</li>
+      </ul>
+    </section>
+    <section><h2>三、保存、保护与备份</h2>
+      <p>节点私钥、身份备份、账号状态、设备缓存与设置保存在应用私有存储中。当前代码将设备管理 API Secret 保存至 HarmonyOS 系统资产库，并在保存失败时提示失败。身份备份在你主动确认后在本机生成，其中包含可恢复节点身份的私钥；它不是供公开分享的文件，请勿将其发送给他人。</p>
+      <p>应用没有开发者自建的密钥或身份备份上传服务。状态缓存按实现的有效期更新，身份及设置在本机保留至退出、清理或卸载等操作；系统及 Tailscale 自身的记录适用各自的保留规则。退出成功会清理应用本地登录状态、节点身份、身份备份及相关缓存；另行配置的 API 凭据可在设置中单独清除。若清理失败，请依应用提示重试。</p>
+      <p>本应用基于尚在开发中的开源 tailscale-rs，相关加密实现尚未经独立审计。请了解其当前成熟度，不建议用于生产环境或必须具备经审计安全保障的敏感场景。</p>
+    </section>
+    <section><h2>四、第三方服务与数据传输</h2>
+      <p><strong>Tailscale Inc. / tailscale-rs：</strong>本应用使用 Tailscale 的开源 Rust 组网实现及其控制服务、授权页面、必要的直连与 DERP 中继服务。为完成注册、认证、路由、设备管理及网络连接，Tailscale 可能处理账号、设备标识、IP、节点公钥、连接和运行元数据；实际处理取决于所用服务与账号配置。你的网络流量经应用建立的组网隧道传输，不经 YOPU 自设服务器。相关服务可能位于境外，数据可能发生跨境传输。详情见 <a href="https://tailscale.com/legal/privacy-policy" rel="noopener noreferrer">Tailscale 隐私政策</a> 与 <a href="https://github.com/tailscale/tailscale-rs" rel="noopener noreferrer">tailscale-rs 开源项目</a>。</p>
+      <p>系统浏览器及你选择的登录身份服务由其提供方负责；设备权限及系统资产库由 HarmonyOS 提供。使用其他第三方服务时，请查阅其独立的隐私政策。YOPU组网与 Tailscale Inc. 无关联，并非 Tailscale 官方应用。</p>
+    </section>
+    <section><h2>五、你的选择和权利</h2>
+      <p>你可以不登录、不启用连接、在应用内断开或退出登录；可以在系统设置管理 VPN 授权，清除应用中配置的管理 API 凭据，或通过系统管理应用数据。退出本应用不等于删除你的 Tailscale 账号或服务端设备记录；相关记录、账号注销及访问权限可以在 Tailscale 的管理后台办理。</p>
+      <p>如需了解、访问、更正或删除本应用处理的信息，撤回授权或提出隐私方面的疑问，可通过下方联系方式联系开发者。由 Tailscale 或登录身份服务独立处理的信息，也可通过各自的隐私联系渠道处理。</p>
+    </section>
+    <section><h2>六、未成年人</h2><p>本应用不以儿童为目标用户。未满十四周岁的用户应在监护人指导并取得监护人同意后使用；监护人如有疑问可联系开发者。</p></section>
+    <section><h2>七、官网及政策更新</h2><p>本官网为静态产品介绍及政策页面，不设账号注册、广告统计或收集信息的表单。托管服务提供方可能为提供网站及安全防护处理基本访问日志。我们将在数据处理方式发生实质变化时更新本政策，并在适用情况下通过应用提示及重新征求同意。</p></section>
+    <section><h2>八、联系开发者</h2><p>开发者：陈少林<br>隐私及服务联系邮箱：<a href="mailto:lance.sl.chen@gmail.com">lance.sl.chen@gmail.com</a></p><p>反馈问题时请不要发送 Auth Key、API Secret、节点私钥、身份备份或真实私人网络的敏感信息。</p></section>
+  </main>
+  <footer><div class="wrap"><a href="/">YOPU组网官网</a> · 独立开发，非 Tailscale 官方产品</div></footer>
+</body>
+</html>
