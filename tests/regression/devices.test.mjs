@@ -94,6 +94,79 @@ function currentOp(store) {
 
 export const tests = [
   {
+    name: '设备管理：重命名使用同一 OAuth scope、稳定 ID、即时进度与写操作互斥',
+    fn: async () => {
+      let tokenGate;
+      let name = 'offline-peer.tailnet.test.ts.net';
+      const { env, store } = await setupDeletable({
+        httpImpl: (url, opts) => {
+          if (url.endsWith('/oauth/token')) {
+            tokenGate = env.deferred();
+            return tokenGate.promise;
+          }
+          if (url.endsWith('/name')) {
+            equal(opts.method, 'POST', 'rename HTTP method');
+            check(url.endsWith('/peer-offline/name'), 'stable ID used');
+            const data = JSON.parse(opts.extraData);
+            equal(data.name, 'new-device', 'normalized name');
+            name = data.name + '.tailnet.test.ts.net';
+            return { responseCode: 200, result: '{}' };
+          }
+          return { responseCode: 200, result: JSON.stringify({ nodeId: 'peer-offline', name }) };
+        }
+      });
+      const seen = [];
+      store.subscribe(() => seen.push(store.deviceOperation('peer-offline')));
+      equal(await store.renameDevice('peer-offline', '-bad'), 'invalid_name', 'invalid input denied');
+      equal(env.http.requests.length, 0, 'invalid name never reaches API');
+      const pending = store.renameDevice('peer-offline', 'New-Device');
+      await env.flush();
+      equal(store.deviceOperation('peer-offline'), 'rename', 'progress visible before token returns');
+      equal(await store.deleteDevice('peer-offline'), 'busy', 'delete cannot race rename');
+      equal(await store.renameDevice('peer-offline', 'duplicate'), 'busy', 'duplicate rename blocked');
+      tokenGate.resolve(tokenResponse());
+      equal(await pending, 'ok', 'rename verified against server');
+      equal(store.deviceOperation('peer-offline'), '', 'progress cleared');
+      equal(store.getSnapshot().devices.find(d => d.id === 'peer-offline').name, 'new-device', 'canonical name visible');
+      check(seen.includes('rename') && seen.includes(''), 'listeners notified on both edges');
+      check(!env.logText().includes('secret-test'), 'no credential logging');
+    }
+  },
+  {
+    name: '设备管理：真实 MagicDNS 名称优先于 OS hostname，未配置不可重命名',
+    fn: async () => {
+      const env = makeSignedInEnv();
+      const store = await bootSignedIn(env);
+      await connectStore(env, store, { peers: [peer('peer-one','os-host','100.64.0.10','online',
+        { dnsName: 'custom-name.tailnet.test.ts.net' })] });
+      await env.flush();
+      const d = store.getSnapshot().devices.find(d => d.id === 'peer-one');
+      equal(d.name, 'custom-name', 'display server machine name');
+      equal(await store.renameDevice('peer-one','other'), 'stale', 'missing configured credential blocks write');
+    }
+  },
+  {
+    name: '设备管理：凭据变化后中止重命名且释放进度',
+    fn: async () => {
+      let gate;
+      const {env,store} = await setupDeletable({httpImpl: (url, opts) => {
+        if (url.endsWith('/oauth/token')) {
+          gate = env.deferred();
+          return gate.promise;
+        }
+        throw new Error('unexpected request');
+      }});
+      const pending = store.renameDevice('peer-offline','new-name');
+      await env.flush();
+      await store.setApiCredentials('cid-next','secret-next');
+      gate.resolve(tokenResponse());
+      equal(await pending,'stale','credential revision aborts');
+      equal(env.http.requests.length,1,'only token request, no mutation');
+      equal(store.deviceOperation('peer-offline'),'','progress cleared');
+    }
+  },
+
+  {
     name: '08 设备映射：在线/离线/未知三态、稳定 ID 与排序保留，缓存标记与旧缓存兼容',
     fn: async () => {
       const env = makeSignedInEnv();
@@ -236,6 +309,7 @@ export const tests = [
       const first = store.deleteDevice('peer-offline');
       await env.flush();
       equal(httpCounts(env).token, 1, 'token requested once');
+      equal(store.deviceOperation('peer-offline'), 'delete', 'deleting progress before token returns');
       equal(httpCounts(env).del, 0, 'DELETE waits for token');
       const busy = await store.deleteDevice('peer-offline');
       equal(busy, 'busy', 'concurrent delete rejected per device');
@@ -243,6 +317,7 @@ export const tests = [
       tokenGate.resolve(tokenResponse());
       const result = await first;
       equal(result, 'ok', 'delete succeeds');
+      equal(store.deviceOperation('peer-offline'), '', 'delete progress cleared');
       equal(httpCounts(env).del, 1, 'exactly one DELETE');
       const snap = store.getSnapshot();
       equal(snap.devices.some((d) => d.id === 'peer-offline'), false, 'device removed from list');

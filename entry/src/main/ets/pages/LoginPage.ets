@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction, window } from '@kit.ArkUI';
-import { showAppToast, dialogMaterial } from '../common/Popup';
+import { showAppToast, dialogMaterial, showConfirmDialog } from '../common/Popup';
 import { localized } from '../common/I18n';
 import { parseAuthUrl } from '../common/AuthUrl';
 import { initialSnapshot, LoginStage, MeshSnapshot } from '../engine/MeshTypes';
@@ -24,6 +24,7 @@ export struct LoginPage {
   private dialogGeneration: number = 0;
   private dialogWidthVp: number = 320;
   private disposed: boolean = false;
+  @State resetBusy: boolean = false;
   private pageGeneration: number = 0;
 
   aboutToAppear(): void {
@@ -203,6 +204,8 @@ export struct LoginPage {
           messageRes = $r('app.string.login_err_network');
         } else if (outcome.message === 'timeout') {
           messageRes = $r('app.string.login_err_timeout');
+        } else if (outcome.message === 'identity_store') {
+          messageRes = $r('app.string.login_err_identity_store');
         } else if (outcome.message === 'cleanup_pending') {
           messageRes = $r('app.string.login_err_cleanup_pending');
         }
@@ -256,6 +259,9 @@ export struct LoginPage {
     if (code === 'timeout') {
       return localized(ui, $r('app.string.login_err_timeout'));
     }
+    if (code === 'identity_store') {
+      return localized(ui, $r('app.string.login_err_identity_store'));
+    }
     if (code === 'cleanup_pending') {
       return localized(ui, $r('app.string.login_err_cleanup_pending'));
     }
@@ -266,6 +272,28 @@ export struct LoginPage {
       return localized(ui, $r('app.string.login_err_open_link'));
     }
     return localized(ui, $r('app.string.login_err_failed'));
+  }
+
+  private async confirmResetIdentity(): Promise<void> {
+    if (this.resetBusy || this.dialogOpen || this.snapshot.loginStage !== LoginStage.SignedOut) return;
+    const generation = this.pageGeneration;
+    this.resetBusy = true;
+    try {
+      const confirmed = await showConfirmDialog(this.getUIContext(), {
+        title: $r('app.string.settings_forget_identity_title'),
+        message: $r('app.string.settings_forget_identity_message'),
+        cancelText: $r('app.string.common_cancel'),
+        confirmText: $r('app.string.settings_forget_identity'),
+        confirmColor: $r('app.color.danger')
+      });
+      if (!confirmed || !this.isPageCurrent(generation)) return;
+      const ok = await this.store.resetSignedOutIdentity();
+      if (this.isPageCurrent(generation)) {
+        showAppToast(this.getUIContext(), ok ? $r('app.string.toast_identity_reset_ok') : $r('app.string.toast_signout_cleanup_pending'));
+      }
+    } finally {
+      if (this.isPageCurrent(generation)) this.resetBusy = false;
+    }
   }
 
   @Builder
@@ -310,6 +338,7 @@ export struct LoginPage {
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.brand_on'))
           .backgroundColor($r('app.color.brand_signal'))
+          .enabled(!this.resetBusy)
           .onClick(() => {
             this.store.startBrowserAuth();
           })
@@ -321,9 +350,16 @@ export struct LoginPage {
           .fontColor($r('app.color.text_primary'))
           .backgroundColor($r('app.color.ghost_button_bg'))
           .border({ width: 1, color: $r('app.color.ghost_button_border') })
+          .enabled(!this.resetBusy)
           .onClick(() => {
             this.openAuthKeyDialog();
           })
+        Text($r('app.string.login_machine_identity_note'))
+          .fontSize(12).fontColor($r('app.color.text_muted')).textAlign(TextAlign.Center)
+        Button($r('app.string.settings_forget_identity'), { type: ButtonType.Normal })
+          .fontSize(12).fontColor($r('app.color.text_muted')).backgroundColor(Color.Transparent)
+          .height(40).enabled(!this.resetBusy)
+          .onClick(() => { void this.confirmResetIdentity(); })
       }
     }
     .width('100%')

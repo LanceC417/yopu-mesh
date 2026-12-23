@@ -1,8 +1,9 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { uiMaterial } from '@kit.ArkUI';
 import { showAppToast, showConfirmDialog } from '../common/Popup';
 import { localized } from '../common/I18n';
 import { PAGE_BOTTOM_GAP, PAGE_MAX_WIDTH, TITLE_ROW_HEIGHT } from '../common/Metrics';
-import { controlButtonModifier, navigationTitleOptions } from '../common/Surface';
+import { controlButtonModifier, immersiveSupported, navigationTitleOptions } from '../common/Surface';
 import {
   ConnectionState,
   DeviceKind,
@@ -16,7 +17,33 @@ import { MeshStore } from '../engine/MeshStore';
 import { PowerSwitch } from '../components/PowerSwitch';
 import { AboutPage, SettingsPage } from './SettingsPage';
 
-const COPY_RESET_MS: number = 1800;
+/** 对齐 Cadenza ActionMenuButton / cardMenuOptions：原生超薄菜单，不额外模拟材质。 */
+function deviceMenuOptions(): MenuOptions {
+  try {
+    if (immersiveSupported()) {
+      return {
+        systemMaterial: new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.ULTRA_THIN })
+      };
+    }
+  } catch (error) {
+    // 系统材质不可用时保留原生菜单。
+  }
+  return {};
+}
+
+/** Cadenza 四点按钮同款超薄、交互光效、无额外阴影。 */
+function deviceMenuControlMaterial(): SystemUiMaterial | undefined {
+  try {
+    if (immersiveSupported()) {
+      return new uiMaterial.ImmersiveMaterial({
+        style: uiMaterial.ImmersiveStyle.ULTRA_THIN, interactive: true, lightEffect: {}, applyShadow: false
+      });
+    }
+  } catch (error) {
+    // 非 API26 设备仍可使用默认按钮。
+  }
+  return undefined;
+}
 
 /** 详情页信息行：值可能随语言或状态变化，用 @Prop 接收保证刷新。 */
 @Component
@@ -56,6 +83,7 @@ class DeviceRowModel {
   isSelf: boolean = false;
   isFirst: boolean = false;
   isLast: boolean = false;
+  operation: string = '';
 }
 
 /** 设备列表行：仅依赖 @ObjectLink 模型，排序/改名/换 IP/延迟变化时原位刷新而不是整行重建。 */
@@ -82,6 +110,12 @@ struct DeviceRowView {
   }
 
   private statusText(): Resource {
+    if (this.model.operation === 'delete') {
+      return $r('app.string.device_deleting');
+    }
+    if (this.model.operation === 'rename') {
+      return $r('app.string.device_renaming');
+    }
     if (this.model.presence === DevicePresence.Online) {
       return $r('app.string.device_online');
     }
@@ -225,8 +259,12 @@ export struct DevicesPage {
   @State settingsOpen: boolean = false;
   @State aboutOpen: boolean = false;
   @State selectedDeviceId: string = '';
-  @State copiedDeviceId: string = '';
   @State rowModels: DeviceRowModel[] = [];
+  @State managementOperation: string = '';
+  @State renameEditing: boolean = false;
+  @State renameInput: string = '';
+  private renameGuard: string = '';
+  private renameStableId: string = '';
   private readonly store: MeshStore = MeshStore.getInstance();
   private readonly navStack: NavPathStack = new NavPathStack();
   private readonly titleOptions: NavigationTitleOptions = navigationTitleOptions();
@@ -234,7 +272,8 @@ export struct DevicesPage {
     this.snapshot = snapshot;
     this.syncRowModels(snapshot.devices);
   };
-  private copyTimer: number = -1;
+  private readonly detailMenuOptions: MenuOptions = deviceMenuOptions();
+  private readonly detailMenuMaterial: SystemUiMaterial | undefined = deviceMenuControlMaterial();
   private pageGeneration: number = 0;
   private pageActive: boolean = false;
   private deleteOpSeq: number = 0;
@@ -262,6 +301,8 @@ export struct DevicesPage {
   }
 
   private syncRowModels(devices: MeshDevice[]): void {
+    const selected = this.currentDevice();
+    this.managementOperation = selected === null ? '' : this.store.deviceOperation(selected.stableId);
     if (devices.length === 0) {
       if (this.rowModels.length !== 0) {
         this.rowModels = [];
@@ -289,6 +330,7 @@ export struct DevicesPage {
       model.isSelf = d.isSelf === true;
       model.isFirst = i === 0;
       model.isLast = i === devices.length - 1;
+      model.operation = this.store.deviceOperation(d.stableId);
       next.push(model);
     }
     this.rowModels = next;
@@ -299,10 +341,6 @@ export struct DevicesPage {
     this.pageGeneration++;
     this.deleteOpSeq++;
     this.store.unsubscribe(this.onSnapshot);
-    if (this.copyTimer >= 0) {
-      clearTimeout(this.copyTimer);
-      this.copyTimer = -1;
-    }
   }
 
   private onTogglePower(): void {
@@ -487,7 +525,7 @@ export struct DevicesPage {
 
   private async confirmDeleteDevice(device: MeshDevice): Promise<void> {
     const ui = this.getUIContext();
-    if (device.isSelf === true) {
+    if (device.isSelf === true || this.managementOperation.length > 0) {
       return;
     }
     if (!this.store.canDeleteDevice(device)) {
@@ -561,6 +599,53 @@ export struct DevicesPage {
     showAppToast(ui, res);
   }
 
+  private startRename(device: MeshDevice): void {
+    if (!this.store.canRenameDevice(device) || this.managementOperation.length > 0) {
+      return;
+    }
+    this.renameInput = device.dnsName !== '—' ? device.dnsName.split('.')[0] : device.name;
+    this.renameGuard = this.store.deleteGuardToken();
+    this.renameStableId = device.stableId;
+    this.renameEditing = true;
+  }
+
+  private async saveRename(device: MeshDevice): Promise<void> {
+    if (!this.renameEditing || this.managementOperation.length > 0) {
+      return;
+    }
+    const ui = this.getUIContext();
+    const generation = this.pageGeneration;
+    const seq = ++this.deleteOpSeq;
+    if (this.renameGuard !== this.store.deleteGuardToken() || this.renameStableId !== device.stableId ||
+      !this.store.canRenameDevice(device)) {
+      this.renameEditing = false;
+      showAppToast(ui, $r('app.string.toast_delete_stale'));
+      return;
+    }
+    const guard = this.renameGuard;
+    const result = await this.store.renameDevice(device.id, this.renameInput);
+    if (!this.isPageCurrent(generation) || seq !== this.deleteOpSeq || guard !== this.store.deleteGuardToken()) {
+      return;
+    }
+    if (result === 'ok' || result === 'sync_pending') {
+      this.renameEditing = false;
+      showAppToast(ui, result === 'ok' ? $r('app.string.toast_device_renamed') :
+        $r('app.string.toast_rename_sync_pending'));
+      return;
+    }
+    if (result === 'invalid_name') {
+      showAppToast(ui, $r('app.string.toast_rename_invalid'));
+    } else if (result === 'unauthorized' || result === 'forbidden') {
+      showAppToast(ui, $r('app.string.toast_delete_unauthorized'));
+    } else if (result === 'unknown_result') {
+      showAppToast(ui, $r('app.string.toast_rename_unknown'));
+    } else if (result === 'stale' || result === 'not_found') {
+      showAppToast(ui, $r('app.string.toast_delete_stale'));
+    } else {
+      showAppToast(ui, $r('app.string.toast_rename_failed'));
+    }
+  }
+
   private deviceIcon(kind: DeviceKind): Resource {
     if (kind === DeviceKind.Nas) {
       return $r('sys.symbol.archivebox_fill');
@@ -606,6 +691,8 @@ export struct DevicesPage {
       return;
     }
     this.selectedDeviceId = device.id;
+    this.renameEditing = false;
+    this.managementOperation = this.store.deviceOperation(device.stableId);
     this.detailOpen = true;
     this.navStack.pushPathByName('device', '');
   }
@@ -636,31 +723,69 @@ export struct DevicesPage {
     this.navStack.pushPathByName('about', '');
   }
 
-  private copyIp(device: MeshDevice): void {
+  private copyDeviceAddress(dns: boolean): void {
+    const device = this.currentDevice();
+    if (device === null) {
+      return;
+    }
+    const value = dns ? device.dnsName : device.ip;
+    if (value.length === 0 || value === '—') {
+      return;
+    }
     const ui = this.getUIContext();
     try {
-      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, device.ip);
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value);
       pasteboard.getSystemPasteboard().setData(data).then(() => {
-        this.copiedDeviceId = device.id;
-        if (this.copyTimer >= 0) {
-          clearTimeout(this.copyTimer);
-        }
-        this.copyTimer = setTimeout(() => {
-          this.copyTimer = -1;
-          if (this.copiedDeviceId === device.id) {
-            this.copiedDeviceId = '';
-          }
-        }, COPY_RESET_MS);
-        showAppToast(ui, $r('app.string.toast_copied_ip', device.ip));
-      }).catch((error: Error) => {
-        console.warn('[Devices] copy ip failed: ' + error.message);
+        showAppToast(ui, $r('app.string.toast_copied_ip', value));
+      }).catch(() => {
         showAppToast(ui, $r('app.string.toast_copy_failed'));
       });
     } catch (error) {
-      console.warn('[Devices] copy ip failed: ' + (error as Error).message);
       showAppToast(ui, $r('app.string.toast_copy_failed'));
     }
   }
+
+  private hasDeviceDns(): boolean {
+    const device = this.currentDevice();
+    return device !== null && device.dnsName.length > 0 && device.dnsName !== '—';
+  }
+
+  @Builder
+  DeviceActionMenu() {
+    Menu() {
+      MenuItem({ content: $r('app.string.detail_copy_ip') })
+        .contentFontColor($r('app.color.text_primary'))
+        .onClick(() => { this.copyDeviceAddress(false); })
+      if (this.hasDeviceDns()) {
+        MenuItem({ content: $r('app.string.detail_copy_dns') })
+          .contentFontColor($r('app.color.text_primary'))
+          .onClick(() => { this.copyDeviceAddress(true); })
+      }
+      if (this.currentDevice() !== null && this.managementOperation.length === 0 && !this.renameEditing) {
+        if (this.store.canRenameDevice(this.currentDevice() as MeshDevice)) {
+          MenuItem({ content: $r('app.string.rename_device') })
+            .contentFontColor($r('app.color.text_primary'))
+            .onClick(() => {
+              const device = this.currentDevice();
+              if (device !== null) {
+                this.startRename(device);
+              }
+            })
+        }
+        if (this.snapshot.apiConfigured && this.store.canDeleteDevice(this.currentDevice() as MeshDevice)) {
+          MenuItem({ content: $r('app.string.delete_device') })
+            .contentFontColor($r('app.color.danger'))
+            .onClick(() => {
+              const device = this.currentDevice();
+              if (device !== null && this.snapshot.apiConfigured) {
+                void this.confirmDeleteDevice(device);
+              }
+            })
+        }
+      }
+    }
+  }
+
 
   @Builder
   BackButton() {
@@ -782,27 +907,31 @@ export struct DevicesPage {
     .alignItems(HorizontalAlign.Center)
   }
 
+  /** NavDestination 原生右侧菜单槽位：标题区域的测量不会挤掉按钮。 */
   @Builder
-  DetailTitle() {
-    Column() {
-      Row() {
-        Text($r('app.string.common_device_detail'))
-          .fontSize(20)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.text_primary'))
-          .layoutWeight(1)
-          .maxLines(1)
+  DeviceMoreButton() {
+    Row() {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.dot_grid_2x2'))
+          .fontSize(22)
+          .fontColor([$r('app.color.text_primary')])
+          .renderingStrategy(SymbolRenderingStrategy.SINGLE)
       }
-      .width('100%')
-      .height(TITLE_ROW_HEIGHT)
-      .constraintSize({ maxWidth: PAGE_MAX_WIDTH })
-      .padding({ left: 12, right: 16 })
-      .alignItems(VerticalAlign.Center)
+      .width(40)
+      .height(40)
+      .padding(0)
+      .buttonStyle(ButtonStyleMode.NORMAL)
+      .backgroundColor(this.detailMenuMaterial === undefined ? $r('app.color.icon_bg') : Color.Transparent)
+      .systemMaterial(this.detailMenuMaterial)
+      .bindMenu(this.DeviceActionMenu, this.detailMenuOptions)
+      .accessibilityText($r('app.string.detail_more_actions'))
+      .focusable(true)
     }
-    .width('100%')
+    .width(60)
     .height(TITLE_ROW_HEIGHT)
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Center)
+    .padding({ right: 20 })
+    .justifyContent(FlexAlign.End)
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -1081,30 +1210,7 @@ export struct DevicesPage {
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
 
-          Row() {
-            SymbolGlyph(this.copiedDeviceId === device.id ? $r('sys.symbol.checkmark') : $r('sys.symbol.plus_square_on_square'))
-              .fontSize(16)
-              .fontColor([this.copiedDeviceId === device.id ? $r('app.color.brand_on') : $r('app.color.brand_soft_text')])
-          }
-          .width(36)
-          .height(36)
-          .justifyContent(FlexAlign.Center)
-          .borderRadius(10)
-          .backgroundColor(this.copiedDeviceId === device.id ?
-          $r('app.color.brand_signal') : $r('app.color.brand_tint_bg'))
-          .border({
-            width: 1,
-            color: this.copiedDeviceId === device.id ?
-            $r('app.color.brand_signal') : $r('app.color.brand_tint_border')
-          })
-          .alignItems(VerticalAlign.Center)
-          .onClick(() => {
-            this.copyIp(device);
-          })
-          .accessibilityText(this.copiedDeviceId === device.id ?
-            localized(this.getUIContext(), $r('app.string.detail_copy_ip_a11y_copied')) :
-            localized(this.getUIContext(), $r('app.string.detail_copy_ip_a11y'), device.name, device.ip))
-          .focusable(true)
+
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 13, bottom: 13 })
@@ -1149,18 +1255,62 @@ export struct DevicesPage {
       Column({ space: 16 }) {
         if (this.currentDevice() !== null) {
           this.DetailBody(this.currentDevice() as MeshDevice)
-          if (this.store.canDeleteDevice(this.currentDevice() as MeshDevice)) {
-            Button($r('app.string.delete_device'), { type: ButtonType.Capsule })
-              .width('100%')
-              .height(46)
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.danger'))
-              .backgroundColor($r('app.color.surface_card'))
-              .border({ width: 1, color: $r('app.color.hairline') })
-              .onClick(() => {
-                void this.confirmDeleteDevice(this.currentDevice() as MeshDevice);
-              })
+          if (this.managementOperation.length > 0) {
+            Row({ space: 8 }) {
+              LoadingProgress()
+                .width(20)
+                .height(20)
+                .color($r('app.color.brand_signal'))
+              Text(this.managementOperation === 'delete' ? $r('app.string.device_deleting') :
+                $r('app.string.device_renaming'))
+                .fontSize(15)
+                .fontColor($r('app.color.text_primary'))
+            }
+            .width('100%')
+            .height(46)
+            .justifyContent(FlexAlign.Center)
+            .constraintSize({ maxWidth: 340 })
+          } else if (this.renameEditing) {
+            Column({ space: 12 }) {
+              TextInput({ text: this.renameInput, placeholder: $r('app.string.rename_device') })
+                .height(46)
+                .fontSize(14)
+                .padding(12)
+                .borderRadius(12)
+                .fontColor($r('app.color.text_primary'))
+                .placeholderColor($r('app.color.text_muted'))
+                .backgroundColor($r('app.color.input_fill'))
+                .maxLength(63)
+                .onChange((value: string) => {
+                  this.renameInput = value;
+                })
+              Text($r('app.string.rename_device_hint'))
+                .fontSize(12)
+                .fontColor($r('app.color.text_secondary'))
+              Row({ space: 12 }) {
+                Button($r('app.string.common_cancel'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                  .layoutWeight(1)
+                  .height(46)
+                  .fontSize(16)
+                  .fontColor($r('app.color.text_primary'))
+                  .onClick(() => { this.renameEditing = false; })
+                Divider()
+                  .vertical(true)
+                  .height(20)
+                  .color($r('app.color.hairline'))
+                  .hitTestBehavior(HitTestMode.None)
+                Button($r('app.string.common_confirm'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                  .layoutWeight(1)
+                  .height(46)
+                  .fontSize(16)
+                  .fontColor($r('app.color.brand_soft_text'))
+                  .onClick(() => { void this.saveRename(this.currentDevice() as MeshDevice); })
+              }
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor($r('app.color.surface_card'))
+            .borderRadius(16)
           }
         } else {
           Text($r('app.string.detail_unavailable'))
@@ -1188,13 +1338,15 @@ export struct DevicesPage {
       NavDestination() {
         this.DeviceDetailPage()
       }
-      .title({ builder: this.DetailTitle, height: TITLE_ROW_HEIGHT }, this.titleOptions)
+      .title($r('app.string.common_device_detail'), this.titleOptions)
+      .menus(this.DeviceMoreButton)
       .hideToolBar(true)
       .safeAreaPadding({ top: this.safeTop })
       .backgroundColor($r('app.color.app_background'))
       .onHidden(() => {
         this.deleteOpSeq++;
         this.detailOpen = false;
+        this.renameEditing = false;
       })
     } else if (name === 'settings') {
       NavDestination() {

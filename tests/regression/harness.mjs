@@ -321,6 +321,7 @@ export function createEnv(options = {}) {
     backupCalls: 0,
     restoreCalls: 0,
     logoutCalls: 0,
+    forgetCalls: 0,
     backupResult: 1,
     restoreResult: 1,
     logoutResult: 1,
@@ -427,6 +428,11 @@ export function createEnv(options = {}) {
         return Promise.resolve(coreCtl.restoreHook(dataDir));
       }
       return Promise.resolve(coreCtl.restoreResult);
+    },
+    forgetIdentityAsync(dataDir) {
+      coreCtl.forgetCalls++;
+      if (coreCtl.logoutHook) return Promise.resolve(coreCtl.logoutHook(dataDir));
+      return Promise.resolve(coreCtl.logoutResult);
     },
     logoutAsync(dataDir) {
       coreCtl.logoutCalls++;

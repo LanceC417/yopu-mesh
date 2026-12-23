@@ -13,6 +13,6 @@ export function appVersionLabel(language?: string): string {
     return info.versionName + left + info.versionCode + right;
   } catch (error) {
     console.warn('[YMesh] read bundle version failed: ' + (error as Error).message);
-    return '0.1.0' + left + '1000000' + right;
+    return '0.1.1' + left + '1000002' + right;
   }
 }

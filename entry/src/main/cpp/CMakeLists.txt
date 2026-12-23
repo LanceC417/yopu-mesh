@@ -13,6 +13,7 @@ add_library(ymeshcore SHARED ymeshcore_napi.cpp)
 target_link_libraries(ymeshcore PUBLIC libace_napi.z.so)
 target_link_libraries(ymeshcore PRIVATE
     ${NATIVERENDER_ROOT_PATH}/libs/arm64-v8a/libymesh_core.a
+    libasset_ndk.z.so
     m
     dl
 )

@@ -491,7 +491,7 @@ export struct SettingsPage {
     }
   }
 
-  private async confirmSignOut(): Promise<void> {
+  private async confirmSignOut(forgetIdentity: boolean = false): Promise<void> {
     if (this.signOutBusy) {
       return;
     }
@@ -499,10 +499,10 @@ export struct SettingsPage {
     const pageGen = this.pageGeneration;
     const expectedKey = this.accountKey(this.snapshot);
     const confirmed = await showConfirmDialog(this.getUIContext(), {
-      title: $r('app.string.settings_sign_out_title'),
-      message: $r('app.string.settings_sign_out_message'),
+      title: forgetIdentity ? $r('app.string.settings_forget_identity_title') : $r('app.string.settings_sign_out_title'),
+      message: forgetIdentity ? $r('app.string.settings_forget_identity_message') : $r('app.string.settings_sign_out_message'),
       cancelText: $r('app.string.common_cancel'),
-      confirmText: $r('app.string.settings_sign_out'),
+      confirmText: forgetIdentity ? $r('app.string.settings_forget_identity') : $r('app.string.settings_sign_out'),
       confirmColor: $r('app.color.danger')
     });
     if (!confirmed || !this.isPageCurrent(pageGen) || action !== this.identityAction) {
@@ -514,7 +514,7 @@ export struct SettingsPage {
     }
     this.signOutBusy = true;
     try {
-      const ok = await this.store.signOut();
+      const ok = await this.store.signOut(forgetIdentity);
       if (!this.isPageCurrent(pageGen) || action !== this.identityAction) {
         return;
       }
@@ -827,6 +827,15 @@ export struct SettingsPage {
         .accessibilityGroup(true)
         .accessibilityText($r('app.string.settings_identity_restore'))
         .focusable(true)
+        Divider().color($r('app.color.hairline')).margin({ left: 14, right: 14 })
+        Row({ space: 12 }) {
+          Text($r('app.string.settings_forget_identity'))
+            .fontSize(15).fontColor($r('app.color.danger'))
+          Blank()
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(15).fontColor([$r('app.color.text_muted')])
+        }.width('100%').height(52).padding({ left: 14, right: 12 }).alignItems(VerticalAlign.Center)
+          .onClick(() => { void this.confirmSignOut(true); })
+          .accessibilityGroup(true).accessibilityText($r('app.string.settings_forget_identity')).focusable(true)
       }
       .width('100%')
       .backgroundColor($r('app.color.surface_card'))

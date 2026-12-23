@@ -286,7 +286,7 @@ export class NativeCore {
     return NativeCore.serialize(() => core.restoreIdentityAsync(dataDir));
   }
 
-  static logoutAsync(dataDir: string): Promise<boolean> {
-    return NativeCore.serialize(() => core.logoutAsync(dataDir));
+  static logoutAsync(dataDir: string, forgetIdentity: boolean = false): Promise<boolean> {
+    return NativeCore.serialize(() => forgetIdentity ? core.forgetIdentityAsync(dataDir) : core.logoutAsync(dataDir));
   }
 }

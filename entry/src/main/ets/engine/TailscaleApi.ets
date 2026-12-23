@@ -26,9 +26,11 @@ export interface QueryOutcome {
   isSelf: boolean;
   /** 响应中返回的设备标识（如有）。 */
   id: string;
+  name?: string;
 }
 
 interface DeviceResponse {
+  name?: string;
   id?: string;
   nodeId?: string;
   connectedToControl?: boolean;
@@ -70,6 +72,11 @@ function withTimeout<T>(task: Promise<T>, rejectValue: T): Promise<T> {
  * Tailscale 管理 API：OAuth client（devices:core）取访问令牌、删除设备与查询设备结果。
  * 删除超时后由调用方先查询结果，禁止盲目重复 DELETE。
  */
+/** MagicDNS 的机器名为 DNS 单标签，不接受空值（空值会重置服务器名称）。 */
+export function isValidMachineName(name: string): boolean {
+  return /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name);
+}
+
 export class TailscaleApi {
   /** 申请访问令牌；仅返回错误码，不记录凭据或令牌。 */
   static async requestAccessToken(clientId: string, clientSecret: string): Promise<TokenOutcome> {
@@ -163,6 +170,54 @@ export class TailscaleApi {
     }
   }
 
+  /** 修改真实 Tailscale 机器名；使用与删除相同的 devices:core 权限，不重试写请求。 */
+  static async renameDeviceOnce(token: string, deviceId: string, name: string): Promise<DeleteOutcome> {
+    const request = http.createHttp();
+    try {
+      const run: Promise<DeleteOutcome> = (async (): Promise<DeleteOutcome> => {
+        try {
+          const response = await request.request(
+            'https://api.tailscale.com/api/v2/device/' + encodeURIComponent(deviceId) + '/name', {
+              method: http.RequestMethod.POST,
+              header: {
+                'Authorization': 'Bearer ' + token,
+                'Content-Type': 'application/json',
+                'Accept': 'application/json'
+              },
+              extraData: JSON.stringify({ name: name }),
+              expectDataType: http.HttpDataType.STRING,
+              connectTimeout: REQUEST_TIMEOUT_MS,
+              readTimeout: REQUEST_TIMEOUT_MS
+            });
+          const code = response.responseCode;
+          if (code === 200 || code === 204) {
+            return { code: 'ok' };
+          }
+          if (code === 400 || code === 409 || code === 422) {
+            return { code: 'invalid_name' };
+          }
+          if (code === 401) {
+            return { code: 'unauthorized' };
+          }
+          if (code === 403) {
+            return { code: 'forbidden' };
+          }
+          if (code === 404) {
+            return { code: 'not_found' };
+          }
+          return { code: 'failed' };
+        } catch (error) {
+          const err = error as BusinessError;
+          console.warn('[YMesh] tailscale api rename failed code=' + err.code);
+          return { code: 'network' };
+        }
+      })();
+      return await withTimeout<DeleteOutcome>(run, { code: 'timeout' });
+    } finally {
+      request.destroy();
+    }
+  }
+
   /** 查询设备当前状态（用于删除前最终权威复核及删除超时后确认结果）。 */
   static async queryDevice(token: string, deviceId: string): Promise<QueryOutcome> {
     const request = http.createHttp();
@@ -186,12 +241,14 @@ export class TailscaleApi {
             let status = 'unknown';
             let isSelf = false;
             let id = '';
+            let name = '';
             try {
               const parsed = JSON.parse(String(response.result)) as DeviceResponse;
               // v2 的 nodeId 对应本机 stable_id。旧版数字 id 不覆盖它。
               const primary = parsed.nodeId !== undefined ? parsed.nodeId : parsed.id;
               id = typeof primary === 'string' ? primary : '';
               isSelf = parsed.isSelf === true;
+              name = typeof parsed.name === 'string' ? parsed.name : '';
               if (parsed.connectedToControl === true || parsed.online === true || parsed.status === 'online') {
                 status = 'online';
               } else if (parsed.connectedToControl === false && typeof parsed.lastSeen === 'string' &&
@@ -205,7 +262,7 @@ export class TailscaleApi {
             } catch (parseError) {
               status = 'unknown';
             }
-            return { code: 'exists', status: status, isSelf: isSelf, id: id };
+            return { code: 'exists', status: status, isSelf: isSelf, id: id, name: name };
           }
           if (code === 404) {
             return { code: 'not_found', status: 'unknown', isSelf: false, id: '' };

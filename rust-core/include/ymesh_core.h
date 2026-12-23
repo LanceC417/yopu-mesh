@@ -74,6 +74,8 @@ int32_t ymesh_stop_and_wait(void);
 
 /** 退出登录：停稳内核（未确认返回 0）并逐项核实删除节点密钥、身份备份、缓存、临时副本与调试日志；全部成功返回 1。 */
 int32_t ymesh_logout(const char *data_dir);
+/** 明确清除本机组网身份，包括系统加密资产库中的机器密钥。 */
+int32_t ymesh_forget_identity(const char *data_dir);
 
 #ifdef __cplusplus
 }

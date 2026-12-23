@@ -324,6 +324,10 @@ napi_value LogoutAsync(napi_env env, napi_callback_info info) {
   return RunDirAsync(env, info, ymesh_logout);
 }
 
+napi_value ForgetIdentityAsync(napi_env env, napi_callback_info info) {
+  return RunDirAsync(env, info, ymesh_forget_identity);
+}
+
 napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor desc[] = {
     {"identityStatus", nullptr, ReadJson<ymesh_identity_status>, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -348,6 +352,7 @@ napi_value Init(napi_env env, napi_value exports) {
     {"backupIdentityAsync", nullptr, BackupIdentityAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"restoreIdentityAsync", nullptr, RestoreIdentityAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"logoutAsync", nullptr, LogoutAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"forgetIdentityAsync", nullptr, ForgetIdentityAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
   return exports;

@@ -1,6 +1,30 @@
 {
   "string": [
     {
+      "name": "login_machine_identity_note",
+      "value": "为减少重装后重复注册，本机机器密钥由系统加密保留，不保存账号登录授权。"
+    },
+    {
+      "name": "login_err_identity_store",
+      "value": "无法读取本机机器身份，请重试，或选择清除本机组网身份后重新登录。"
+    },
+    {
+      "name": "settings_forget_identity",
+      "value": "清除本机组网身份"
+    },
+    {
+      "name": "settings_forget_identity_title",
+      "value": "清除本机组网身份？"
+    },
+    {
+      "name": "settings_forget_identity_message",
+      "value": "将清除本机机器密钥、节点密钥、登录状态及身份备份，下次登录将注册新身份。不删除服务端设备记录或 Tailscale 账号。"
+    },
+    {
+      "name": "toast_identity_reset_ok",
+      "value": "本机组网身份已清除"
+    },
+    {
       "name": "module_desc",
       "value": "YOPU组网入口模块"
     },
@@ -74,7 +98,7 @@
     },
     {
       "name": "login_waiting_body",
-      "value": "已在系统浏览器中打开 Tailscale 登录页，完成授权后会自动返回应用；若浏览器未打开，请点下方按钮。"
+      "value": "已在系统浏览器中打开 Tailscale 登录页。完成授权后请手动返回应用；如使用了其他 VPN，请先断开其他 VPN，再允许本应用建立连接。若浏览器未打开，请点下方按钮。"
     },
     {
       "name": "login_waiting_preview",
@@ -210,19 +234,7 @@
     },
     {
       "name": "detail_copy_ip",
-      "value": "复制 IP"
-    },
-    {
-      "name": "detail_copied",
-      "value": "已复制"
-    },
-    {
-      "name": "detail_copy_ip_a11y_copied",
-      "value": "已复制 IP 地址"
-    },
-    {
-      "name": "detail_copy_ip_a11y",
-      "value": "复制 %s 的 IP 地址 %s"
+      "value": "复制 IP 地址"
     },
     {
       "name": "detail_magicdns",
@@ -282,7 +294,7 @@
     },
     {
       "name": "settings_sign_out_message",
-      "value": "退出后会停止连接并清除本机的 Tailscale 登录状态、节点密钥、身份备份与设备缓存，不会注销或删除你的 Tailscale 账号；已配置的 Tailscale API 凭据仍会保留，可在设置中单独清除。"
+      "value": "退出后会停止连接，清除本机登录状态、节点密钥、身份备份与设备缓存；加密机器密钥保留以便后续重新授权。若要彻底删除本机身份，请选择清除本机组网身份。不删除 Tailscale 账号或服务端节点；API 凭据可单独清除。"
     },
     {
       "name": "settings_account",
@@ -474,7 +486,7 @@
     },
     {
       "name": "settings_api_dialog_desc",
-      "value": "在 Tailscale 管理台创建带 devices:core 权限的 OAuth client，填入 Client ID 与 Secret，用于删除离线设备。凭据仅保存在本机。"
+      "value": "在 Tailscale 管理台创建带 devices:core 权限的 OAuth client，填入 Client ID 与 Secret，用于删除离线设备和修改设备名称。凭据仅保存在本机。"
     },
     {
       "name": "settings_api_client_id",
@@ -586,7 +598,7 @@
     },
     {
       "name": "settings_api_clear_confirm_message",
-      "value": "清除后将无法在应用内删除离线设备，需要重新配置 OAuth Client ID 与 Secret。"
+      "value": "清除后将无法在应用内删除离线设备或修改设备名称，需要重新配置 OAuth Client ID 与 Secret。"
     },
     {
       "name": "toast_api_save_failed",
@@ -823,6 +835,50 @@
     {
       "name": "toast_identity_restore_cancelled",
       "value": "账户或状态已变化，恢复已取消"
+    },
+    {
+      "name": "device_deleting",
+      "value": "正在删除设备…"
+    },
+    {
+      "name": "device_renaming",
+      "value": "正在修改名称…"
+    },
+    {
+      "name": "rename_device",
+      "value": "修改设备名称"
+    },
+    {
+      "name": "rename_device_hint",
+      "value": "1–63 位小写字母、数字或连字符，首尾不能为连字符；修改后 MagicDNS 旧地址将失效。"
+    },
+    {
+      "name": "toast_device_renamed",
+      "value": "设备名称已修改"
+    },
+    {
+      "name": "toast_rename_sync_pending",
+      "value": "修改已提交，等待设备列表同步"
+    },
+    {
+      "name": "toast_rename_invalid",
+      "value": "名称格式无效或已被占用，请检查后重试"
+    },
+    {
+      "name": "toast_rename_unknown",
+      "value": "网络异常，暂无法确认修改结果，请刷新后检查"
+    },
+    {
+      "name": "toast_rename_failed",
+      "value": "修改名称失败，请检查凭据和网络"
+    },
+    {
+      "name": "detail_copy_dns",
+      "value": "复制 MagicDNS 地址"
+    },
+    {
+      "name": "detail_more_actions",
+      "value": "更多设备操作"
     }
   ]
 }

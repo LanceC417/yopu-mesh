@@ -1,6 +1,30 @@
 {
   "string": [
     {
+      "name": "login_machine_identity_note",
+      "value": "To reduce duplicate registrations, the OS securely retains the machine key after reinstall. Sign-in authorization is not retained."
+    },
+    {
+      "name": "login_err_identity_store",
+      "value": "Unable to read this device identity. Retry or explicitly reset the local device identity before signing in."
+    },
+    {
+      "name": "settings_forget_identity",
+      "value": "Reset local device identity"
+    },
+    {
+      "name": "settings_forget_identity_title",
+      "value": "Reset local device identity?"
+    },
+    {
+      "name": "settings_forget_identity_message",
+      "value": "This clears the local machine key, node keys, sign-in state and identity backups. Your next sign-in registers a new identity. Server-side devices and your Tailscale account are not deleted."
+    },
+    {
+      "name": "toast_identity_reset_ok",
+      "value": "Local device identity cleared"
+    },
+    {
       "name": "module_desc",
       "value": "YOPU Mesh entry module"
     },
@@ -74,7 +98,7 @@
     },
     {
       "name": "login_waiting_body",
-      "value": "We opened the Tailscale sign-in page in your system browser. Come back after approving; tap below if it didn't open."
+      "value": "Complete the Tailscale sign-in in your browser, then return to this app manually. If another VPN is active, disconnect it before allowing this app to connect. Tap below if the browser did not open."
     },
     {
       "name": "login_waiting_preview",
@@ -210,19 +234,7 @@
     },
     {
       "name": "detail_copy_ip",
-      "value": "Copy IP"
-    },
-    {
-      "name": "detail_copied",
-      "value": "Copied"
-    },
-    {
-      "name": "detail_copy_ip_a11y_copied",
-      "value": "IP address copied"
-    },
-    {
-      "name": "detail_copy_ip_a11y",
-      "value": "Copy the IP address of %s, %s"
+      "value": "Copy IP address"
     },
     {
       "name": "detail_magicdns",
@@ -282,7 +294,7 @@
     },
     {
       "name": "settings_sign_out_message",
-      "value": "Signing out stops the connection and clears this device's Tailscale sign-in state, node keys, identity backup and device cache. Your Tailscale account is not deleted. Saved Tailscale API credentials stay until you clear them in settings."
+      "value": "Signing out stops the connection and clears local sign-in state, node keys, identity backups and device cache. The encrypted machine key is retained for later reauthorization. To fully clear it, choose Reset local device identity. Your account and server-side devices are not deleted. Saved API credentials can be cleared separately."
     },
     {
       "name": "settings_account",
@@ -474,7 +486,7 @@
     },
     {
       "name": "settings_api_dialog_desc",
-      "value": "Create an OAuth client with the devices:core scope in the Tailscale admin console, then enter its Client ID and Secret. Used to delete offline devices. Credentials stay on this device."
+      "value": "Create an OAuth client with the devices:core scope in the Tailscale admin console, then enter its Client ID and Secret. Used to delete offline devices and rename devices. Credentials stay on this device."
     },
     {
       "name": "settings_api_client_id",
@@ -586,7 +598,7 @@
     },
     {
       "name": "settings_api_clear_confirm_message",
-      "value": "After clearing, offline devices can no longer be removed in the app until you configure a new OAuth Client ID and Secret."
+      "value": "After clearing, devices can no longer be renamed or removed in the app until you configure a new OAuth Client ID and Secret."
     },
     {
       "name": "toast_api_save_failed",
@@ -823,6 +835,50 @@
     {
       "name": "toast_identity_restore_cancelled",
       "value": "Account or state changed; restore cancelled"
+    },
+    {
+      "name": "device_deleting",
+      "value": "Deleting device…"
+    },
+    {
+      "name": "device_renaming",
+      "value": "Renaming device…"
+    },
+    {
+      "name": "rename_device",
+      "value": "Rename device"
+    },
+    {
+      "name": "rename_device_hint",
+      "value": "Use 1–63 lowercase letters, digits or hyphens; no leading or trailing hyphen. The old MagicDNS address will stop working."
+    },
+    {
+      "name": "toast_device_renamed",
+      "value": "Device renamed"
+    },
+    {
+      "name": "toast_rename_sync_pending",
+      "value": "Name saved; waiting for device list sync"
+    },
+    {
+      "name": "toast_rename_invalid",
+      "value": "Invalid or unavailable name. Check and try again."
+    },
+    {
+      "name": "toast_rename_unknown",
+      "value": "Network error; rename result unconfirmed. Refresh to check."
+    },
+    {
+      "name": "toast_rename_failed",
+      "value": "Rename failed. Check credentials and network."
+    },
+    {
+      "name": "detail_copy_dns",
+      "value": "Copy MagicDNS address"
+    },
+    {
+      "name": "detail_more_actions",
+      "value": "More device actions"
     }
   ]
 }

@@ -21,7 +21,7 @@ import {
   SignInOutcome
 } from './MeshTypes';
 import { CoreNode, CoreStatus, NativeCore } from './NativeCore';
-import { TailscaleApi, QueryOutcome, TokenOutcome, DeleteOutcome } from './TailscaleApi';
+import { TailscaleApi, QueryOutcome, TokenOutcome, DeleteOutcome, isValidMachineName } from './TailscaleApi';
 import { backgroundKeeper } from '../common/BackgroundKeeper';
 import { VpnController, VpnStartResult } from '../common/VpnController';
 import { CoreRpc } from '../common/CoreRpc';
@@ -184,6 +184,7 @@ export class MeshStore {
   private pendingLoginMethod: string = 'browser';
   private authDeadline: number = 0;
   private appInBackground: boolean = false;
+  private pendingLoginConnect: boolean = false;
   private cachedHostname: string = '';
   private tunAddress: string = '';
   private tunAddressOwner: string = '';
@@ -221,7 +222,8 @@ export class MeshStore {
   private uiCoreOwned: boolean = false;
   private accountConfirmSeq: number = 0;
   private credentialRevision: number = 0;
-  private deletingIds: Set<string> = new Set();
+  private deviceOperations: Map<string, string> = new Map();
+  private deviceOperationSeq: number = 0;
 
   private apiClientId: string = '';
   private apiClientSecret: string = '';
@@ -1282,8 +1284,20 @@ export class MeshStore {
     }
     this.warmReleasePending = false;
     this.syncBackgroundTask();
+    // 浏览器授权由 Tailscale 内核轮询确认；回前台后立即消费结果。
+    if (this.state.loginStage === LoginStage.AwaitingBrowser && this.pollMode === 'browser') {
+      this.pollTick();
+      return;
+    }
     if (this.state.loginStage !== LoginStage.SignedIn || this.cleanupPending) {
       return;
+    }
+    if (this.pendingLoginConnect && this.state.connection === ConnectionState.Disconnected) {
+      this.pendingLoginConnect = false;
+      if (this.desiredConnected) {
+        this.startConnection(true);
+        return;
+      }
     }
     if (this.state.connection === ConnectionState.Connected) {
       void this.refreshOnForeground();
@@ -1538,6 +1552,7 @@ export class MeshStore {
     } else if (!this.desiredConnected) {
       return;
     }
+    this.pendingLoginConnect = false;
     this.clearRetryTimer();
     const intent = ++this.intentSeq;
     this.connectStartedAt = Date.now();
@@ -1613,6 +1628,8 @@ export class MeshStore {
     }
     this.stopPolling();
     const runId = ++this.coreGeneration;
+    // 启动 Promise 未返回也要有上限；ACK 到达后再切换为状态确认期限。
+    this.confirmDeadline = Date.now() + CONNECT_TOTAL_TIMEOUT_MS;
     this.startPolling(runId, 'vpn', opId);
     void this.performConnect(opId);
   }
@@ -1804,7 +1821,7 @@ export class MeshStore {
     if (!this.isOpCurrent(opId)) {
       return;
     }
-    const terminal = rawCode === 'denied' || rawCode === 'occupied';
+    const terminal = rawCode === 'denied' || rawCode === 'occupied' || rawCode === 'start_timeout';
     const errorCode = this.connectErrorCode(rawCode);
     const messageRes = this.connectErrorResource(rawCode);
     if (terminal) {
@@ -1853,6 +1870,7 @@ export class MeshStore {
     if (this.state.loginStage !== LoginStage.SignedIn) {
       return;
     }
+    this.pendingLoginConnect = false;
     if (this.state.connection === ConnectionState.Disconnected) {
       this.desiredConnected = false;
       this.clearRetryTimer();
@@ -2043,7 +2061,7 @@ export class MeshStore {
   }
 
   private tryReconnectIfNeeded(): boolean {
-    if (!this.desiredConnected || !this.state.autoReconnect || this.cleanupPending || this.identityUnavailable() ||
+    if (this.pendingLoginConnect || !this.desiredConnected || !this.state.autoReconnect || this.cleanupPending || this.identityUnavailable() ||
       this.state.loginStage !== LoginStage.SignedIn || this.state.connection !== ConnectionState.Disconnected) {
       return false;
     }
@@ -2136,8 +2154,8 @@ export class MeshStore {
         return;
       }
       const ackMatches = this.connectAckOpId === op;
-      if (ackMatches && this.confirmDeadline > 0 && now > this.confirmDeadline) {
-        this.failConnect(op, 'timeout');
+      if (this.confirmDeadline > 0 && now > this.confirmDeadline) {
+        this.failConnect(op, ackMatches ? 'timeout' : 'start_timeout');
         return;
       }
       if (phase === 'authorized' && status.cached && status.session === op && status.attached) {
@@ -2742,13 +2760,17 @@ export class MeshStore {
       if (status.cached || status.updatedAtMs <= 0 || Date.now() - status.updatedAtMs > STATUS_FRESH_MS) {
         return;
       }
+      if (this.appInBackground) {
+        // 继续保留认证轮询和身份，等用户从第三方登录页手动回到应用。
+        return;
+      }
       void this.enterVpnAfterUiAuth(runId, this.pendingLoginMethod, status);
       return;
     }
     if (phase === 'error') {
       const raw = this.errorCodeOf(status.error);
-      const code = raw === 'authkey_rejected' ? 'authkey_rejected' :
-        (raw === 'network' || raw === 'connection_reset' ? 'network' : (raw === 'timeout' ? 'timeout' : 'failed'));
+      const code = raw === 'identity_store' ? 'identity_store' : (raw === 'authkey_rejected' ? 'authkey_rejected' :
+        (raw === 'network' || raw === 'connection_reset' ? 'network' : (raw === 'timeout' ? 'timeout' : 'failed')));
       this.stopPolling();
       this.stopBackgroundTaskOnly();
       this.coreGeneration++;
@@ -2824,7 +2846,7 @@ export class MeshStore {
   }
 
   startBrowserAuth(): void {
-    if (this.state.loginStage !== LoginStage.SignedOut) {
+    if (this.state.loginStage !== LoginStage.SignedOut || this.identityUnavailable()) {
       return;
     }
     if (this.cleanupPending) {
@@ -2867,6 +2889,9 @@ export class MeshStore {
   }
 
   async signInWithAuthKey(key: string): Promise<SignInOutcome> {
+    if (this.identityUnavailable() || this.state.loginStage !== LoginStage.SignedOut) {
+      return { ok: false, message: 'failed' };
+    }
     const trimmed = key.trim();
     if (trimmed.length === 0) {
       return { ok: false, message: 'empty' };
@@ -2916,6 +2941,9 @@ export class MeshStore {
         NativeCore.stop();
         const raw = this.errorCodeOf(status.error);
         void this.saveString(KEY_LAST_ERROR, raw);
+        if (raw === 'identity_store') {
+          return { ok: false, message: 'identity_store' };
+        }
         if (raw === 'authkey_rejected') {
           return { ok: false, message: 'rejected' };
         }
@@ -3049,13 +3077,18 @@ export class MeshStore {
     if (this.currentLoginStage() === LoginStage.SignedIn && !this.cleanupPending) {
       this.desiredConnected = true;
       this.retryAttempt = 0;
-      this.startConnection(true);
+      if (this.appInBackground) {
+        // 持久化身份期间用户再次离开：首次连接等前台，不受自动重连开关影响。
+        this.pendingLoginConnect = true;
+      } else {
+        this.startConnection(true);
+      }
       return true;
     }
     return false;
   }
 
-  async signOut(): Promise<boolean> {
+  async signOut(forgetIdentity: boolean = false): Promise<boolean> {
     const ctx = this.abilityContext;
     if (ctx === undefined) {
       return false;
@@ -3063,6 +3096,7 @@ export class MeshStore {
     const lock = await this.acquireIdentityLock();
     try {
       this.sessionEpoch++;
+      this.pendingLoginConnect = false;
       this.desiredConnected = false;
       this.clearRetryTimer();
       this.retryAttempt = 0;
@@ -3089,7 +3123,7 @@ export class MeshStore {
         return false;
       }
       await this.writeBoolChecked(KEY_CLEANUP_PENDING, true);
-      const ok = await NativeCore.logoutAsync(ctx.filesDir);
+      const ok = await NativeCore.logoutAsync(ctx.filesDir, forgetIdentity);
       if (!ok) {
         this.cleanupPending = true;
         const flagOk = await this.writeBoolChecked(KEY_CLEANUP_PENDING, true);
@@ -3113,7 +3147,40 @@ export class MeshStore {
     }
   }
 
+  /** 用户已退出时也可以明确清除持久化机器身份，不要求先加入网络。 */
+  async resetSignedOutIdentity(): Promise<boolean> {
+    const ctx = this.abilityContext;
+    if (ctx === undefined || this.state.loginStage !== LoginStage.SignedOut || this.cleanupPending ||
+      this.identityUnavailable()) {
+      return false;
+    }
+    const lock = await this.acquireIdentityLock();
+    try {
+      if (this.state.loginStage !== LoginStage.SignedOut || this.cleanupPending) {
+        return false;
+      }
+      this.coreGeneration++;
+      this.stopPolling();
+      await this.writeBoolChecked(KEY_CLEANUP_PENDING, true);
+      const ok = await NativeCore.logoutAsync(ctx.filesDir, true);
+      const cleared = await this.clearSession();
+      const flagOk = ok && cleared && await this.writeBoolChecked(KEY_CLEANUP_PENDING, false);
+      if (!flagOk) {
+        this.cleanupPending = true;
+        await this.writeBoolChecked(KEY_CLEANUP_PENDING, true);
+        this.resetSessionState(true, 'cleanup_pending');
+        return false;
+      }
+      this.cleanupPending = false;
+      this.resetSessionState(false, '');
+      return true;
+    } finally {
+      lock();
+    }
+  }
+
   private resetSessionState(cleanupPending: boolean, loginError: string): void {
+    this.pendingLoginConnect = false;
     this.sessionEpoch++;
     this.accountConfirmSeq++;
     this.desiredConnected = false;
@@ -3133,7 +3200,7 @@ export class MeshStore {
     this.authDeadline = 0;
     this.lastAuthoritativeSyncAt = 0;
     this.lastAppliedUpdatedAt = 0;
-    this.deletingIds.clear();
+    this.deviceOperations.clear();
     this.accountVerified = false;
     this.verifiedAccountKey = '';
     this.clearCredentialUsage();
@@ -3215,6 +3282,7 @@ export class MeshStore {
         return;
       }
       this.sessionEpoch++;
+      this.pendingLoginConnect = false;
       this.desiredConnected = false;
       this.clearRetryTimer();
       this.retryAttempt = 0;
@@ -3453,6 +3521,7 @@ export class MeshStore {
       }
       const wasSignedIn = this.state.loginStage === LoginStage.SignedIn;
       this.sessionEpoch++;
+      this.pendingLoginConnect = false;
       this.desiredConnected = false;
       this.clearRetryTimer();
       this.retryAttempt = 0;
@@ -3546,6 +3615,110 @@ export class MeshStore {
       return false;
     }
     return true;
+  }
+
+  /** 设备管理进度独立于设备在线状态；同一稳定 ID 的写操作互斥。 */
+  deviceOperation(stableId: string): string {
+    const lease = this.deviceOperations.get(stableId);
+    return lease === undefined ? '' : lease.split(':')[0];
+  }
+
+  private beginDeviceOperation(stableId: string, kind: string): string {
+    const lease = kind + ':' + (++this.deviceOperationSeq);
+    this.deviceOperations.set(stableId, lease);
+    this.mutate((_draft: MeshSnapshot): void => {});
+    return lease;
+  }
+
+  private finishDeviceOperation(stableId: string, lease: string): void {
+    if (this.deviceOperations.get(stableId) === lease) {
+      this.deviceOperations.delete(stableId);
+      this.mutate((_draft: MeshSnapshot): void => {});
+    }
+  }
+
+  canRenameDevice(device: MeshDevice): boolean {
+    const key = this.currentAccountKey();
+    return this.state.loginStage === LoginStage.SignedIn && !this.cleanupPending &&
+      this.state.apiConfigured && this.apiClientSecret.length > 0 && key.length > 0 &&
+      this.apiBindingKey === key && this.accountVerified && this.verifiedAccountKey === key &&
+      this.state.connection === ConnectionState.Connected && !this.state.connectionStale &&
+      !this.identityUnavailable() && this.addressOwnershipValid() &&
+      !device.fromCache && isSafeIdText(device.stableId, 128) &&
+      (device.isSelf === true ? device.stableId === this.tunAddressNode : this.authoritativeFresh(device));
+  }
+
+  /** 使用真实稳定 ID 修改服务器上的机器名。账号或凭据变化后禁止继续写入。 */
+  async renameDevice(deviceId: string, name: string): Promise<string> {
+    const value = name.trim().toLowerCase();
+    if (!isValidMachineName(value)) {
+      return 'invalid_name';
+    }
+    const target = this.findDevice(deviceId);
+    if (target === null || !this.canRenameDevice(target)) {
+      return 'stale';
+    }
+    const stableId = target.stableId;
+    if (this.deviceOperation(stableId).length > 0) {
+      return 'busy';
+    }
+    const accountKey = this.currentAccountKey();
+    const guard = this.deleteGuardToken();
+    const current = (): boolean => {
+      const device = this.findDevice(deviceId);
+      return this.stillSameSession(accountKey, guard) && device !== null &&
+        device.stableId === stableId && this.canRenameDevice(device);
+    };
+    const lease = this.beginDeviceOperation(stableId, 'rename');
+    try {
+      const token = await TailscaleApi.requestAccessToken(this.apiClientId, this.apiClientSecret);
+      if (token.error.length > 0) {
+        return token.error;
+      }
+      if (!current()) {
+        return 'stale';
+      }
+      const preflight = await TailscaleApi.queryDevice(token.token, stableId);
+      if (!current()) {
+        return 'stale';
+      }
+      if (preflight.code !== 'exists') {
+        return preflight.code;
+      }
+      if (preflight.id !== stableId) {
+        return 'stale';
+      }
+      const outcome = await TailscaleApi.renameDeviceOnce(token.token, stableId, value);
+      if (!this.stillSameSession(accountKey, guard)) {
+        return 'stale';
+      }
+      if (outcome.code !== 'ok' && outcome.code !== 'timeout' && outcome.code !== 'network') {
+        return outcome.code;
+      }
+      // 写入超时不盲重试；读取服务端名称确认是否实际生效。
+      const verified = await TailscaleApi.queryDevice(token.token, stableId);
+      if (!this.stillSameSession(accountKey, guard)) {
+        return 'stale';
+      }
+      const dns = verified.name ?? '';
+      if (verified.code === 'exists' && verified.id === stableId &&
+        dns.split('.')[0] === value) {
+        this.mutate((draft: MeshSnapshot): void => {
+          for (let i = 0; i < draft.devices.length; i++) {
+            if (draft.devices[i].stableId === stableId) {
+              draft.devices[i].name = value;
+              if (dns.indexOf('.') >= 0) {
+                draft.devices[i].dnsName = dns;
+              }
+            }
+          }
+        });
+        return 'ok';
+      }
+      return outcome.code === 'ok' ? 'sync_pending' : 'unknown_result';
+    } finally {
+      this.finishDeviceOperation(stableId, lease);
+    }
   }
 
   /** 仅当设备来自最新权威状态、明确离线、非本机且拥有可校验稳定 ID 时允许删除。 */
@@ -3698,14 +3871,14 @@ export class MeshStore {
     if (target.stableId.length === 0 || !isSafeIdText(target.stableId, 128)) {
       return 'stale';
     }
-    if (this.deletingIds.has(deviceId)) {
+    if (this.deviceOperation(target.stableId).length > 0) {
       return 'busy';
     }
     const accountKey = this.currentAccountKey();
     if (accountKey.length === 0 || this.apiBindingKey !== accountKey) {
       return 'binding_required';
     }
-    this.deletingIds.add(deviceId);
+    const lease = this.beginDeviceOperation(target.stableId, 'delete');
     try {
       const capturedId = this.apiClientId;
       const capturedSecret = this.apiClientSecret;
@@ -3777,7 +3950,7 @@ export class MeshStore {
       }
       return result;
     } finally {
-      this.deletingIds.delete(deviceId);
+      this.finishDeviceOperation(target.stableId, lease);
     }
   }
 
@@ -3844,7 +4017,8 @@ export class MeshStore {
         devices.push({
           id: self.id.length > 0 ? self.id : 'self:' + selfIp,
           stableId: selfStable,
-          name: legacyName ? this.resolveHostname() : self.hostname,
+          name: self.dnsName.length > 0 ? self.dnsName.split('.')[0] :
+            (legacyName ? this.resolveHostname() : self.hostname),
           platform: '',
           kind: DeviceKind.Computer,
           ip: selfIp,
@@ -3874,7 +4048,8 @@ export class MeshStore {
       devices.push({
         id: node.id.length > 0 ? node.id : fallbackName,
         stableId: stable,
-        name: node.hostname.length > 0 ? node.hostname : fallbackName,
+        name: node.dnsName.length > 0 ? node.dnsName.split('.')[0] :
+          (node.hostname.length > 0 ? node.hostname : fallbackName),
         platform: '',
         kind: DeviceKind.Computer,
         ip: ip,

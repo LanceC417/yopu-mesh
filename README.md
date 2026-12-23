@@ -17,9 +17,9 @@ YMesh 是基于官方 [tailscale-rs](https://github.com/tailscale/tailscale-rs) 
 - **连接与断开**：开关关闭 = 本机在 tailnet 离线（关闭控制面连接），其他设备保留真实在线状态；客户端无法消除控制面离线传播的 10–15 秒延迟。
 - **全预热与快速重连**：VPN 扩展进程预热内核（控制面连接能力、DERP、路径与隧道会话），空闲态保持离线；挂载 TUN 后数据面立即接管并重新上线注册。重连后真实数据可达约 0.4 秒（取决于网络与对端路径，非保证值）。
 - **界面**：设备列表（本机/在线状态/延迟/MagicDNS 名）、设备详情与复制、设置（主题、语言、连接选项、引擎状态、API 凭据、身份备份/恢复）、关于与声明；中英双语、深浅色。
-- **设备管理**：Tailscale API OAuth Client（devices:core）删除离线设备，Secret 存入系统资产库（不可用时降级到应用私有 preferences，并在代码中注明取舍）。
+- **设备管理**：Tailscale API OAuth Client（devices:core）删除离线设备、修改设备名称（同步真实 MagicDNS 名称），Secret 存入系统加密资产库，保存不可用时失败并保留既有已验证凭据，不降级为明文偏好存储。
 - **身份备份/恢复**：备份文件含节点私钥，界面有明确风险提示与二次确认；恢复前停稳内核、校验备份内容并清理旧状态与 netmap 缓存。
-- **退出登录**：等待扩展内核停稳后删除节点密钥、身份备份、状态/设备缓存与调试日志。
+- **退出登录与机器身份**：等待扩展内核停稳后删除节点密钥、身份备份、状态/设备缓存与调试日志。v0.1.1 将随机生成的机器私钥单独保存在鸿蒙本机加密资产库（禁止跨设备同步），普通退出后仍须重新登录授权；登录页及设置提供明确的“清除本机组网身份”入口。卸载重装后尝试复用机器密钥，是否沿用服务端节点 ID/IP 以真机验证为准。
 
 ## 已知边界与风险
 
@@ -66,7 +66,7 @@ website/      官网静态站点（Vue 3 + Vite）
    "$NODE" "$HV" --mode module -p product=development -p module=entry@default -p buildMode=debug assembleHap --no-daemon
    ```
 
-   Release 构建（`product=default + buildMode=release`）开启 ArkTS 混淆。应用市场检测包 v0.1.0（1000001）使用 1024×1024 分层桌面图标，软件包合法性和云测已通过，正式上架仍待资质工单结论。构建后运行 `node scripts/check-release-contracts.mjs`，用本次生成的名称映射核对 NAPI、Rust 状态、设备缓存和外部 API。跨语言接口及持久化字段有增减时同步更新 `entry/obfuscation-rules.txt`。
+   Release 构建（`product=default + buildMode=release`）开启 ArkTS 混淆。应用市场检测包 v0.1.0（1000001）使用 1024×1024 分层桌面图标，软件包合法性和云测已通过，正式上架仍待资质工单结论。v0.1.1（1000002）修复首登 VPN 授权与连接状态，增加机器密钥持久化及设备管理交互，设备改名、删除和四点菜单已获真机验收确认，可上传新包进行市场检测。重装后是否复用服务端节点 ID/IP 仍需独立验收，正式上架待资质工单结论。构建后运行 `node scripts/check-release-contracts.mjs`，用本次生成的名称映射核对 NAPI、Rust 状态、设备缓存和外部 API。跨语言接口及持久化字段有增减时同步更新 `entry/obfuscation-rules.txt`。
 
 3. 在项目根目录运行宿主机回归。先按第 1 步准备上游和补丁。Node 套件使用本地 TypeScript，可用 `YMESH_TS_JS` 指定 DevEco Studio 自带的 `typescript.js`。
 

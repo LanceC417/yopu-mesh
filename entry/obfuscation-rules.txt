@@ -27,6 +27,7 @@ logout
 backupIdentityAsync
 restoreIdentityAsync
 logoutAsync
+forgetIdentityAsync
 
 # JSON from Rust, including the cross-process VPN status file
 -keep-property-name

@@ -20,3 +20,5 @@ export const logout: (dataDir: string) => number;
 export const backupIdentityAsync: (dataDir: string) => Promise<number>;
 export const restoreIdentityAsync: (dataDir: string) => Promise<number>;
 export const logoutAsync: (dataDir: string) => Promise<number>;
+
+export const forgetIdentityAsync: (dataDir: string) => Promise<number>;

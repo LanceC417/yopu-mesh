@@ -12,6 +12,8 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod machine_identity;
+
 use serde::{Deserialize, Serialize};
 use tailscale::{AuthState, Config, Device, Error as TsError};
 
@@ -1016,6 +1018,33 @@ fn tighten_key_permissions(data_dir: &str) {
     );
 }
 
+/// Machine identity survives a reinstall; fresh node and network-lock keys still
+/// require authorization. Never restore an old node private key from this vault.
+fn new_login_identity(machine: Option<machine_identity::MachineKey>) -> Option<KeyFileShape> {
+    let mut keys = tailscale::keys::PersistState::default();
+    if let Some(machine) = machine {
+        if !machine_identity::valid(&machine) { return None; }
+        keys.machine_key = tailscale::keys::Export::from_bytes(machine);
+    }
+    Some(KeyFileShape { key_state: keys })
+}
+
+fn remember_machine_identity(data_dir: &str) {
+    let result = std::fs::read(keys_file_path(data_dir)).ok()
+        .filter(|bytes| validate_identity_bytes(bytes))
+        .and_then(|bytes| serde_json::from_slice::<KeyFileShape>(&bytes).ok())
+        .map(|keys| machine_identity::remember(keys.key_state.machine_key.as_bytes()));
+    // Do not print keys or secret material. Connection remains usable if existing
+    // local identity is valid but optional persistent storage is unavailable.
+    #[cfg(target_env = "ohos")]
+    match result {
+        Some(Ok(())) => debug_log(data_dir, "machine identity vault verified"),
+        _ => debug_log(data_dir, "machine identity vault unavailable"),
+    }
+    #[cfg(not(target_env = "ohos"))]
+    let _ = result;
+}
+
 async fn run_login(run_id: u64, data_dir: String, auth_key: Option<String>, hostname: Option<String>) {
     let state = core_state();
     if state.generation.load(Ordering::SeqCst) != run_id {
@@ -1027,7 +1056,17 @@ async fn run_login(run_id: u64, data_dir: String, auth_key: Option<String>, host
     match std::fs::read(&keys_path) {
         Ok(bytes) if validate_identity_bytes(&bytes) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let fresh = KeyFileShape { key_state: tailscale::keys::PersistState::default() };
+            let machine = match machine_identity::load() {
+                Ok(value) => value,
+                Err(_) => {
+                    set_phase_error(run_id, "identity_store|machine identity vault unavailable");
+                    return;
+                }
+            };
+            let Some(fresh) = new_login_identity(machine) else {
+                set_phase_error(run_id, "identity_store|invalid stored machine identity");
+                return;
+            };
             if !serde_json::to_vec(&fresh).is_ok_and(|bytes| write_identity_file_atomic(&keys_path, &bytes)) {
                 set_phase_error(run_id, "keyfile_write|identity creation failed");
                 return;
@@ -1038,6 +1077,7 @@ async fn run_login(run_id: u64, data_dir: String, auth_key: Option<String>, host
             return;
         }
     }
+    remember_machine_identity(&data_dir);
     let gen_rx = state.gen_watch.subscribe();
     let config = match tokio::select! {
         res = tokio::time::timeout(CONFIG_TIMEOUT, Config::default_with_key_file(&keys_path)) => res,
@@ -1185,6 +1225,7 @@ async fn run_warm(run_id: u64, data_dir: String, hostname: Option<String>) {
         }
         return;
     }
+    remember_machine_identity(&data_dir);
     let gen_rx = state.gen_watch.subscribe();
     let config = match tokio::select! {
         res = tokio::time::timeout(CONFIG_TIMEOUT, Config::default_with_key_file(&keys_path)) => res,
@@ -1846,7 +1887,7 @@ fn valid_auth_key(key: &str) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ymesh_core_version() -> *const c_char {
-    c"0.1.0-tailscale-rs-0.8.0".as_ptr()
+    c"0.1.1-tailscale-rs-0.8.0".as_ptr()
 }
 
 #[unsafe(no_mangle)]
@@ -2562,6 +2603,16 @@ fn remove_logout_files_checked(data_dir: &str) -> bool {
 /// 退出登录：停稳内核并逐项核实删除节点身份、备份、缓存、临时副本与调试日志；全部清理成功返回 1。
 #[unsafe(no_mangle)]
 pub extern "C" fn ymesh_logout(data_dir: *const c_char) -> i32 {
+    logout_impl(data_dir, false)
+}
+
+/// Explicit local reset erases the persistent machine key as well as login state.
+#[unsafe(no_mangle)]
+pub extern "C" fn ymesh_forget_identity(data_dir: *const c_char) -> i32 {
+    logout_impl(data_dir, true)
+}
+
+fn logout_impl(data_dir: *const c_char, forget: bool) -> i32 {
     ffi_guard(0, || {
         let Some(data_dir) = cstr_to_string_limited(data_dir, MAX_DIR_LEN) else {
             return 0;
@@ -2573,9 +2624,19 @@ pub extern "C" fn ymesh_logout(data_dir: *const c_char) -> i32 {
         }
         let Some(_lease) = exclusive_identity(&data_dir) else { return 0 };
         let marker = cleanup_path(&data_dir);
-        if write_file_atomic_secure(&marker, b"pending").is_err() { return 0; }
+        // A failed explicit reset must remain a reset on a later cleanup retry.
+        let prior_forget = match std::fs::read(&marker) {
+            Ok(bytes) if bytes == b"forget" => true,
+            Ok(bytes) if bytes == b"pending" => false,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            _ => return 0,
+        };
+        let forget = forget || prior_forget;
+        let marker_value: &[u8] = if forget { b"forget" } else { b"pending" };
+        if write_file_atomic_secure(&marker, marker_value).is_err() { return 0; }
         sync_parent_dir(&marker);
-        if remove_logout_files_checked(&data_dir) && remove_checked(&marker) {
+        let vault_cleared = !forget || machine_identity::clear().is_ok();
+        if remove_logout_files_checked(&data_dir) && vault_cleared && remove_checked(&marker) {
             sync_parent_dir(&marker);
             1
         } else {
@@ -2588,6 +2649,18 @@ pub extern "C" fn ymesh_logout(data_dir: *const c_char) -> i32 {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn reinstalled_device_reuses_only_machine_key() {
+        let old = new_login_identity(None).expect("fresh identity");
+        let machine = *old.key_state.machine_key.as_bytes();
+        let next = new_login_identity(Some(machine)).expect("restore machine");
+        assert!(next.key_state.machine_key.as_bytes() == old.key_state.machine_key.as_bytes());
+        assert!(next.key_state.node_key.as_bytes() != old.key_state.node_key.as_bytes());
+        assert!(next.key_state.network_lock_key.as_bytes() != old.key_state.network_lock_key.as_bytes());
+        assert!(new_login_identity(Some([0; 32])).is_none());
+        assert!(new_login_identity(None).unwrap().key_state.machine_key.as_bytes() != &machine);
+    }
 
     #[test]
     fn warm_probe_is_well_formed_udp_packet() {

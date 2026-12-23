@@ -1,5 +1,6 @@
 import {
   createEnv,
+  Deferred,
   makeSignedInEnv,
   bootSignedIn,
   connectStore,
@@ -81,6 +82,116 @@ async function browserLogin(env, store) {
 }
 
 export const tests = [
+  {
+    name: '普通退出不清除持久机器身份；明确重置才调用 forget',
+    fn: async () => {
+      const env = makeSignedInEnv();
+      const store = await bootSignedIn(env);
+      await connectStore(env, store);
+      check(await store.signOut(), 'ordinary sign out');
+      equal(env.core.logoutCalls, 1, 'ordinary logout');
+      equal(env.core.forgetCalls, 0, 'persistent machine identity retained');
+      equal(store.getSnapshot().loginStage, 0, 'signed out');
+      check(await store.resetSignedOutIdentity(), 'explicit signed-out reset');
+      equal(env.core.forgetCalls, 1, 'forget explicitly invoked');
+      equal(store.getSnapshot().loginStage, 0, 'no auto login');
+      equal(store.getSnapshot().connection, 0, 'no auto connect');
+    }
+  },
+  {
+    name: '明确清除已登录身份必须先停止连接并执行 forget',
+    fn: async () => {
+      const env = makeSignedInEnv();
+      const store = await bootSignedIn(env);
+      await connectStore(env, store);
+      check(await store.signOut(true), 'explicit reset from settings');
+      equal(env.core.forgetCalls, 1, 'forget invoked');
+      equal(env.core.logoutCalls, 0, 'not ordinary logout');
+      equal(store.getSnapshot().loginStage, 0, 'signed out');
+      equal(store.getSnapshot().connection, 0, 'disconnected');
+    }
+  },
+  {
+    name: '首次浏览器授权在后台完成：回前台前不启动 VPN，关闭自动重连仍能首连',
+    fn: async () => {
+      const env = freshEnvWithHost();
+      const store = await bootSignedIn(env);
+      store.setAutoReconnect(false);
+      installAcceptConnect(env);
+      store.startBrowserAuth();
+      await env.flush();
+      env.setCoreStatus({ phase: 'authorizing', authUrl: 'https://login.tailscale.com/a/test-browser',
+        cached: false, updatedAtMs: env.clock.now, heartbeatMs: env.clock.now });
+      await env.advance(300);
+      store.onAppBackground();
+      env.setCoreStatus({ phase: 'authorized', ipv4: '100.64.0.5', hostname: 'ymesh-test',
+        tailnet: 'tailnet.test.ts.net', loginName: 'alice@example.test', displayName: 'Alice',
+        selfNode: selfNodeFixture(), cached: false, updatedAtMs: env.clock.now, heartbeatMs: env.clock.now });
+      const beforeStart = env.vpn.startCalls.length;
+      await env.advance(500);
+      equal(store.getSnapshot().loginStage, 1, 'browser stage retained in background');
+      equal(env.vpn.startCalls.length, beforeStart, 'no VPN start while browser foreground');
+      equal(env.commandsOf('connect').length, 0, 'no VPN connection command');
+      store.onAppForeground();
+      await env.flush();
+      await env.advance(600);
+      equal(store.getSnapshot().loginStage, 2, 'signed in after return');
+      equal(store.getSnapshot().connection, 2, 'first connection confirmed');
+      equal(env.commandsOf('connect').length, 1, 'only one initial connect');
+    }
+  },
+  {
+    name: '首次授权交接中再次退后台：首次连接等待回前台，网络事件不能抢先启动',
+    fn: async () => {
+      const env = freshEnvWithHost();
+      const store = await bootSignedIn(env);
+      installAcceptConnect(env);
+      const stop = new Deferred();
+      env.core.stopAndWaitHook = () => stop.promise;
+      store.startBrowserAuth();
+      await env.flush();
+      env.setCoreStatus({ phase: 'authorized', ipv4: '100.64.0.5', hostname: 'ymesh-test',
+        tailnet: 'tailnet.test.ts.net', loginName: 'alice@example.test', displayName: 'Alice',
+        selfNode: selfNodeFixture(), cached: false, updatedAtMs: env.clock.now, heartbeatMs: env.clock.now });
+      await env.advance(300);
+      store.onAppBackground();
+      stop.resolve(true);
+      await env.flush();
+      equal(store.getSnapshot().loginStage, 2, 'identity persisted');
+      equal(store.getSnapshot().connection, 0, 'waits disconnected');
+      equal(env.commandsOf('connect').length, 0, 'no background connect');
+      env.emitNetworkEvent('netAvailable');
+      await env.advance(1500);
+      equal(env.commandsOf('connect').length, 0, 'network event cannot trigger first connect');
+      store.onAppForeground();
+      await env.flush();
+      await env.advance(600);
+      equal(store.getSnapshot().connection, 2, 'connect on foreground');
+      equal(env.commandsOf('connect').length, 1, 'no duplicate connect');
+    }
+  },
+  {
+    name: '系统 VPN 启动 Promise 一直不返回时退出 Connecting，迟到授权不挂载',
+    fn: async () => {
+      const env = makeSignedInEnv();
+      const store = await bootSignedIn(env);
+      env.rpc.connectFails = true;
+      const held = new Deferred();
+      env.vpn.startImpl = () => held.promise;
+      store.setConnected(true);
+      await env.flush();
+      equal(store.getSnapshot().connection, 1, 'waiting for VPN startup');
+      await env.advance(31000);
+      equal(store.getSnapshot().connection, 0, 'no indefinite connecting');
+      equal(store.getSnapshot().connectionError, 'vpn_failed', 'startup failure surfaced');
+      equal(store.desiredConnected, false, 'no automatic prompt retry');
+      held.resolve('ok');
+      await env.flush();
+      await env.advance(500);
+      equal(store.getSnapshot().connection, 0, 'late start cannot change connection state');
+      equal(env.commandsOf('connect').length, 0, 'late authorization cannot trigger mount');
+    }
+  },
   {
     name: '05 首次浏览器登录后断线：desiredConnected 生效并按退避自动重连',
     fn: async () => {
