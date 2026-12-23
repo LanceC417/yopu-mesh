@@ -126,7 +126,7 @@
     },
     {
       "name": "home_eyebrow",
-      "value": "YOUR PRIVATE NETWORK"
+      "value": "SIGNED IN WITH TAILSCALE"
     },
     {
       "name": "home_title",
@@ -282,11 +282,15 @@
     },
     {
       "name": "settings_sign_out_message",
-      "value": "Signing out stops the connection and clears the local session, node keys, identity backup and device cache. Saved Tailscale API credentials stay until you clear them in settings."
+      "value": "Signing out stops the connection and clears this device's Tailscale sign-in state, node keys, identity backup and device cache. Your Tailscale account is not deleted. Saved Tailscale API credentials stay until you clear them in settings."
     },
     {
       "name": "settings_account",
-      "value": "Account"
+      "value": "Tailscale account"
+    },
+    {
+      "name": "settings_account_tailscale_hint",
+      "value": "You are signed in with a Tailscale account, not an account created by this app."
     },
     {
       "name": "settings_connection",
@@ -338,7 +342,7 @@
     },
     {
       "name": "settings_account_tailscale_login",
-      "value": "Signed in with Tailscale"
+      "value": "Signed in with a Tailscale account"
     },
     {
       "name": "common_ok",

@@ -4,6 +4,16 @@
     "products": [
       {
         "name": "default",
+        "signingConfig": "marketrelease",
+        "compatibleSdkVersion": "26.0.0",
+        "targetSdkVersion": "26.0.0",
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "nativeCompiler": "BiSheng"
+        }
+      },
+      {
+        "name": "development",
         "signingConfig": "default",
         "compatibleSdkVersion": "26.0.0",
         "targetSdkVersion": "26.0.0",
@@ -27,7 +37,8 @@
         {
           "name": "default",
           "applyToProducts": [
-            "default"
+            "default",
+            "development"
           ]
         }
       ]

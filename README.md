@@ -57,16 +57,16 @@ website/      官网静态站点（Vue 3 + Vite）
    ./scripts/build-rust.sh
    ```
 
-2. 构建 HAP。未配置签名时生成未签名包，签名材料不入库。
+2. 构建 HAP。使用 `development + debug` 真机调试，`default + release` 正式打包；产品需绑定各自正确类型的本机签名。未配置签名时生成未签名包，签名材料不入库。
 
    ```bash
    export DEVECO_SDK_HOME=/Applications/DevEco-Studio.app/Contents/sdk
    NODE=/Applications/DevEco-Studio.app/Contents/tools/node/bin/node
    HV=/Applications/DevEco-Studio.app/Contents/tools/hvigor/hvigor/bin/hvigor.js
-   "$NODE" "$HV" --mode module -p product=default -p module=entry@default -p buildMode=debug assembleHap --no-daemon
+   "$NODE" "$HV" --mode module -p product=development -p module=entry@default -p buildMode=debug assembleHap --no-daemon
    ```
 
-   Release 构建（`buildMode=release`）开启 ArkTS 混淆。构建后运行 `node scripts/check-release-contracts.mjs`，用本次生成的名称映射核对 NAPI、Rust 状态、设备缓存和外部 API。跨语言接口及持久化字段有增减时同步更新 `entry/obfuscation-rules.txt`。
+   Release 构建（`product=default + buildMode=release`）开启 ArkTS 混淆。应用市场检测包 v0.1.0（1000001）使用 1024×1024 分层桌面图标，软件包合法性和云测已通过，正式上架仍待资质工单结论。构建后运行 `node scripts/check-release-contracts.mjs`，用本次生成的名称映射核对 NAPI、Rust 状态、设备缓存和外部 API。跨语言接口及持久化字段有增减时同步更新 `entry/obfuscation-rules.txt`。
 
 3. 在项目根目录运行宿主机回归。先按第 1 步准备上游和补丁。Node 套件使用本地 TypeScript，可用 `YMESH_TS_JS` 指定 DevEco Studio 自带的 `typescript.js`。
 

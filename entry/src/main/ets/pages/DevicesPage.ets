@@ -214,7 +214,7 @@ struct DeviceRowView {
   }
 }
 
-/** 主界面「设备」：固定透光顶栏（Logo + 网络名 + 设置入口）、连接状态卡（含连接开关）、设备列表与详情/设置/关于导航栈。 */
+/** 主界面「设备」：固定透光顶栏（Logo + Tailscale 账号提示与账号名 + 设置入口）、连接状态卡（含连接开关）、设备列表与详情/设置/关于导航栈。 */
 @Component
 export struct DevicesPage {
   @StorageProp('safeTop') safeTop: number = 0;
@@ -692,11 +692,12 @@ export struct DevicesPage {
           .interpolation(ImageInterpolation.High)
         Column({ space: 2 }) {
           Text($r('app.string.home_eyebrow'))
-            .fontSize(8)
+            .fontSize(10)
             .fontWeight(FontWeight.Medium)
-            .letterSpacing(1.3)
+            .letterSpacing(0.6)
             .fontColor($r('app.color.text_muted'))
             .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.accountTitle())
             .fontSize(17)
             .fontWeight(FontWeight.Medium)

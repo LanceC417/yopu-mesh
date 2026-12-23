@@ -551,7 +551,18 @@ export struct SettingsPage {
   @Builder
   AccountSection() {
     Column({ space: 8 }) {
-      SectionTitleView({ title: $r('app.string.settings_account') })
+      Column({ space: 4 }) {
+        SectionTitleView({ title: $r('app.string.settings_account') })
+        Text($r('app.string.settings_account_tailscale_hint'))
+          .fontSize(12)
+          .lineHeight(17)
+          .fontColor($r('app.color.text_muted'))
+          .width('100%')
+          .padding({ left: 4, right: 4 })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
       if (this.snapshot.cleanupPending) {
         Column({ space: 8 }) {
           Text($r('app.string.login_err_cleanup_pending'))

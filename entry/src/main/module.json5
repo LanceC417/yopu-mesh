@@ -24,7 +24,7 @@
         "name": "EntryAbility",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "description": "$string:entryability_desc",
-        "icon": "$media:icon",
+        "icon": "$media:icon_layered",
         "label": "$string:entryability_label",
         "exported": true,
         "startWindow": "$profile:start_window",

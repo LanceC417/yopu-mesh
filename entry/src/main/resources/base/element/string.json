@@ -126,7 +126,7 @@
     },
     {
       "name": "home_eyebrow",
-      "value": "YOUR PRIVATE NETWORK"
+      "value": "已通过 Tailscale 账号登录"
     },
     {
       "name": "home_title",
@@ -282,11 +282,15 @@
     },
     {
       "name": "settings_sign_out_message",
-      "value": "退出后会停止连接并清除本机登录状态、节点密钥、身份备份与设备缓存；已配置的 Tailscale API 凭据仍会保留，可在设置中单独清除。"
+      "value": "退出后会停止连接并清除本机的 Tailscale 登录状态、节点密钥、身份备份与设备缓存，不会注销或删除你的 Tailscale 账号；已配置的 Tailscale API 凭据仍会保留，可在设置中单独清除。"
     },
     {
       "name": "settings_account",
-      "value": "账号"
+      "value": "Tailscale 账号"
+    },
+    {
+      "name": "settings_account_tailscale_hint",
+      "value": "当前通过 Tailscale 账号授权登录，不是本应用自建的账号。"
     },
     {
       "name": "settings_connection",
@@ -338,7 +342,7 @@
     },
     {
       "name": "settings_account_tailscale_login",
-      "value": "Tailscale 授权登录"
+      "value": "Tailscale 账号授权登录"
     },
     {
       "name": "common_ok",
