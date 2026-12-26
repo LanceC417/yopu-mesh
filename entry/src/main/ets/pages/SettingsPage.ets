@@ -1,3 +1,4 @@
+import { PrivacyPolicyLink } from '../components/PrivacyPolicyView';
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
 import { appVersionLabel, REPO_URL, UPSTREAM_URL } from '../common/AppInfo';
@@ -977,6 +978,7 @@ export struct SettingsPage {
         .accessibilityGroup(true)
         .accessibilityText($r('app.string.settings_about_entry'))
         .focusable(true)
+        PrivacyPolicyLink()
       }
       .width('100%')
       .backgroundColor($r('app.color.surface_card'))

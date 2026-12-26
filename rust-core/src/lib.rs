@@ -818,21 +818,55 @@ fn refresh_due(elapsed: Option<Duration>, confirmed: bool, forced: bool) -> bool
     forced || elapsed.is_none_or(|age| age >= interval)
 }
 
-// 注册完成时，ControlRunner 仍在等待流请求的响应头，取接收器也要排队。
-// 只给流已打开后的首包设置短等待，排队与收包共享原查询上限。
-async fn wait_initial_map<T, E>(
+/// 取本次上线后第一份实时完整响应。优先用上线时打开的流的首包：等满 FIRST_MAP_WAIT 仍未到，
+/// 或首包不合格，就追加一次主动查询，并继续等首包，谁先合格用谁。
+/// 建流、首包和查询共用 QUERY_TIMEOUT，不能把多次超时串联起来。
+async fn first_snapshot<T, E>(
     open: impl Future<Output = Result<Option<tokio::sync::oneshot::Receiver<T>>, E>>,
+    accept: impl Fn(&T) -> bool,
+    query: impl Future<Output = Option<T>>,
     timing: &mut ConnectTiming,
 ) -> Option<T> {
-    let start = Instant::now();
-    let receiver = tokio::time::timeout(QUERY_TIMEOUT, open).await;
-    timing.stream_open_ms = start.elapsed().as_millis() as u64;
-    let receiver = receiver.ok()?.ok()??;
-    let wait = FIRST_MAP_WAIT.min(QUERY_TIMEOUT.saturating_sub(start.elapsed()));
-    let body = Instant::now();
-    let result = tokio::time::timeout(wait, receiver).await;
-    timing.first_map_ms = body.elapsed().as_millis() as u64;
-    result.ok()?.ok()
+    use tokio::time::Instant;
+    let ms_since = |start: Instant| start.elapsed().as_millis() as u64;
+    let race = async {
+        let start = Instant::now();
+        let receiver = open.await;
+        timing.stream_open_ms = ms_since(start);
+
+        let body = Instant::now();
+        let mut first = std::pin::pin!(async {
+            let Ok(Some(receiver)) = receiver else { return None };
+            receiver.await.ok().filter(|map| accept(map))
+        });
+        let early = tokio::time::timeout(FIRST_MAP_WAIT, &mut first).await;
+        timing.first_map_ms = ms_since(body);
+        let mut first_pending = early.is_err();
+        if let Ok(Some(map)) = early {
+            return Some(map);
+        }
+
+        let asked = Instant::now();
+        let mut query = std::pin::pin!(query);
+        let mut query_pending = true;
+        let found = loop {
+            tokio::select! {
+                map = &mut first, if first_pending => {
+                    first_pending = false;
+                    timing.first_map_ms = ms_since(body);
+                    if map.is_some() { break map; }
+                }
+                map = &mut query, if query_pending => {
+                    query_pending = false;
+                    if map.is_some() { break map; }
+                }
+                else => break None,
+            }
+        };
+        timing.query_ms = Some(ms_since(asked));
+        found
+    };
+    tokio::time::timeout(QUERY_TIMEOUT, race).await.ok().flatten()
 }
 
 /// 首次确认优先消费本次注册的实时完整响应。磁盘回放、旧挂载、增量及强制刷新不走此路径。
@@ -848,40 +882,23 @@ async fn refresh_once(
     }
     let now = now_unix_ms();
     let mut timing = ConnectTiming::default();
-    let query_start = Instant::now();
-    let initial = if let Some(start) = initial_since {
+    let query = async { device.refresh_snapshot().await.ok().flatten().map(Arc::new) };
+    let snapshot = if let Some(start) = initial_since {
         timing.registration_ms = start.elapsed().as_millis() as u64;
-        match wait_initial_map(device.take_initial_map_receiver(), &mut timing).await {
-            Some((received, map))
-                if initial_map_fresh(start, received, Instant::now())
-                    && map.node.is_some()
-                    && map.self_profile.as_ref().is_some_and(|p| !p.login_name.is_empty())
-                    && matches!(map.peer_update.as_ref(), Some(tailscale::PeerUpdate::Full(_))) =>
-            {
-                Some(map)
-            }
-            _ => None,
-        }
+        let accept = |(received, map): &(Instant, Arc<tailscale::StateUpdate>)| {
+            initial_map_fresh(start, *received, Instant::now())
+                && map.node.is_some()
+                && map.self_profile.as_ref().is_some_and(|p| !p.login_name.is_empty())
+                && matches!(map.peer_update.as_ref(), Some(tailscale::PeerUpdate::Full(_)))
+        };
+        let query = async { query.await.filter(|map| map.node.is_some()).map(|map| (Instant::now(), map)) };
+        first_snapshot(device.take_initial_map_receiver(), accept, query, &mut timing)
+            .await
+            .map(|(_, map)| map)
     } else {
-        None
+        tokio::time::timeout(QUERY_TIMEOUT, query).await.ok().flatten()
     };
-    let snapshot = match initial {
-        Some(map) => map,
-        None => {
-            let query = Instant::now();
-            // 慢响应头和补查共用预算，不能把两次完整超时串联起来。
-            let remaining = QUERY_TIMEOUT.saturating_sub(query_start.elapsed());
-            if remaining.is_zero() {
-                return false;
-            }
-            let result = tokio::time::timeout(remaining, device.refresh_snapshot()).await;
-            timing.query_ms = Some(query.elapsed().as_millis() as u64);
-            match result {
-                Ok(Ok(Some(map))) => Arc::new(map),
-                _ => return false,
-            }
-        }
-    };
+    let Some(snapshot) = snapshot else { return false };
     let Some(node) = snapshot.node.as_ref() else { return false };
     if state.generation.load(Ordering::SeqCst) != run_id {
         return false;
@@ -1205,6 +1222,23 @@ async fn wait_authorized_and_refresh(device: &Device, run_id: u64, data_dir: &st
 
 /// 预热运行时：启动内核（控制面/DERP/路径/隧道会话），空闲态保持离线；收到 TUN fd 后挂载数据面
 /// 并重新上线注册，卸载后回到离线预热态以保留会话供快速重连。
+/// 控制模块已停止的内核不能再报告“已预热”，否则下次连接要等到超时才会失败。
+/// 退回 idle，由扩展在下次连接前重建；已有的错误信息保留。
+fn retire_dead_core(state: &CoreState) {
+    {
+        let _guard = lock_unpoison(&state.tun_op_lock);
+        state.warm_alive.store(false, Ordering::SeqCst);
+        if let Some(pending) = lock_unpoison(&state.pending_attach).take() {
+            let _ = pending.ack.send(false);
+        }
+        let mut shared = lock_shared();
+        if shared.phase == "warm" {
+            shared.phase = "idle".to_string();
+        }
+    }
+    publish_status();
+}
+
 async fn run_warm(run_id: u64, data_dir: String, hostname: Option<String>) {
     let state = core_state();
     if state.generation.load(Ordering::SeqCst) != run_id {
@@ -1254,6 +1288,8 @@ async fn run_warm(run_id: u64, data_dir: String, hostname: Option<String>) {
     if tests::pause_after_config(run_id).await { return; }
     let mut config = config;
     configure_common(&mut config, &data_dir, hostname);
+    #[cfg(test)]
+    tests::use_test_control(&mut config);
     // 预热运行时只建立控制面传输连接（TLS/Noise/HTTP2）与 DERP/路径能力，暂不注册上线：
     // 挂载 TUN 后直接复用这条连接注册，避免重连时再做一次完整拨号。
     config.defer_registration = true;
@@ -1408,6 +1444,11 @@ async fn run_warm(run_id: u64, data_dir: String, hostname: Option<String>) {
             let off_res = tokio::time::timeout(Duration::from_secs(1), device.go_offline()).await;
             debug_log(&data_dir, &format!("warm {run_id}: detached tun, go_offline={off_res:?}"));
             if state.generation.load(Ordering::SeqCst) != run_id {
+                return;
+            }
+            // 超时只说明控制模块在忙；返回错误才说明它已停止，这个内核再也上不了线。
+            if matches!(off_res, Ok(Err(_))) {
+                retire_dead_core(state);
                 return;
             }
         }
@@ -1605,7 +1646,15 @@ async fn run_warm(run_id: u64, data_dir: String, hostname: Option<String>) {
                     ever_confirmed = true;
                 } else {
                     refresh_failures += 1;
-                    if refresh_failures >= 3 {
+                    // 复用旧登记上线后，控制面仍可能要求重新登录：回到授权流程，不当作网络错误。
+                    let login_required = !ever_confirmed && matches!(
+                        tokio::time::timeout(Duration::from_millis(100), device.is_authorized()).await,
+                        Ok(Ok(AuthState::NotAuthorized(_)))
+                    );
+                    if login_required {
+                        authorized = false;
+                        refresh_failures = 0;
+                    } else if refresh_failures >= 3 {
                         refresh_failures = 0;
                         if ever_confirmed {
                             // 短时控制面不可达：保留仍可用的本机数据通道，只标记状态陈旧。
@@ -1887,7 +1936,7 @@ fn valid_auth_key(key: &str) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ymesh_core_version() -> *const c_char {
-    c"0.1.1-tailscale-rs-0.8.0".as_ptr()
+    c"0.1.3-tailscale-rs-0.8.0".as_ptr()
 }
 
 #[unsafe(no_mangle)]
@@ -2646,6 +2695,10 @@ fn logout_impl(data_dir: *const c_char, forget: bool) -> i32 {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
@@ -2730,6 +2783,7 @@ mod tests {
     // 测试从真实配置加载到停止的交接，暂停在创建联网 Device 之前。
     static CONFIG_READY: AtomicU64 = AtomicU64::new(0);
     pub(super) async fn pause_after_config(id: u64) -> bool {
+        if lock_unpoison(&CONTROL_URL).is_some() { return false; }
         CONFIG_READY.store(id, Ordering::SeqCst);
         wait_generation_change(core_state().gen_watch.subscribe(), id).await;
         true
@@ -2893,7 +2947,25 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    /// 打开流后，首包在 `delay` 之后到达。
+    async fn opened_with_map_after<T: Send + 'static>(
+        delay: Duration,
+        map: T,
+    ) -> Result<Option<tokio::sync::oneshot::Receiver<T>>, ()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            let _ = tx.send(map);
+        });
+        Ok(Some(rx))
+    }
+
+    async fn after<T>(delay: Duration, value: T) -> T {
+        tokio::time::sleep(delay).await;
+        value
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn slow_header_does_not_consume_first_map_body_budget() {
         let mut timing = ConnectTiming::default();
         let open = async {
@@ -2902,21 +2974,71 @@ mod tests {
             tx.send(42).unwrap();
             Ok::<_, ()>(Some(rx))
         };
-        assert_eq!(wait_initial_map(open, &mut timing).await, Some(42));
+        let query = async { panic!("首包已到，不应追加查询") };
+        assert_eq!(first_snapshot(open, |_| true, query, &mut timing).await, Some(42));
         assert!(timing.stream_open_ms >= FIRST_MAP_WAIT.as_millis() as u64);
         assert_eq!(timing.query_ms, None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn absent_or_stalled_first_map_allows_active_refresh() {
         let mut timing = ConnectTiming::default();
         let absent = async { Ok::<_, ()>(None) };
-        assert_eq!(wait_initial_map::<u8, _>(absent, &mut timing).await, None);
-        let (tx, rx) = tokio::sync::oneshot::channel::<u8>();
+        let query = after(Duration::from_millis(5), Some(2));
+        assert_eq!(first_snapshot(absent, |_| true, query, &mut timing).await, Some(2));
+        assert!(timing.first_map_ms < FIRST_MAP_WAIT.as_millis() as u64, "没有首包可等");
+
+        let (_tx, rx) = tokio::sync::oneshot::channel::<u8>();
         let stalled = async { Ok::<_, ()>(Some(rx)) };
-        assert_eq!(wait_initial_map(stalled, &mut timing).await, None);
-        assert!(tx.send(1).is_err());
+        let query = after(Duration::from_millis(5), Some(3));
+        assert_eq!(first_snapshot(stalled, |_| true, query, &mut timing).await, Some(3));
         assert!(timing.first_map_ms >= FIRST_MAP_WAIT.as_millis() as u64);
+        assert!(timing.query_ms.is_some());
+    }
+
+    /// 首包刚错过等待窗口时，直接用它，不必等满一次主动查询。
+    #[tokio::test(start_paused = true)]
+    async fn late_first_map_beats_active_refresh() {
+        let mut timing = ConnectTiming::default();
+        let start = tokio::time::Instant::now();
+        let open = opened_with_map_after(FIRST_MAP_WAIT + Duration::from_millis(50), "first");
+        let query = after(Duration::from_millis(500), Some("query"));
+        assert_eq!(first_snapshot(open, |_| true, query, &mut timing).await, Some("first"));
+        assert!(start.elapsed() < FIRST_MAP_WAIT + Duration::from_millis(100));
+        assert!(timing.query_ms.is_some(), "已追加的查询要如实记录");
+    }
+
+    /// 主动查询失败不代表首包不会来。
+    #[tokio::test(start_paused = true)]
+    async fn failed_active_refresh_keeps_waiting_for_first_map() {
+        let mut timing = ConnectTiming::default();
+        let open = opened_with_map_after(Duration::from_secs(2), "first");
+        let query = after(Duration::from_millis(5), None);
+        assert_eq!(first_snapshot(open, |_| true, query, &mut timing).await, Some("first"));
+    }
+
+    /// 不合格的首包（增量、过期、缺账号）不能作为连接成功的依据。
+    #[tokio::test(start_paused = true)]
+    async fn unacceptable_first_map_waits_for_active_refresh() {
+        let mut timing = ConnectTiming::default();
+        let start = tokio::time::Instant::now();
+        let open = opened_with_map_after(Duration::ZERO, "delta");
+        let query = after(Duration::from_millis(5), Some("query"));
+        let accept = |map: &&str| *map != "delta";
+        assert_eq!(first_snapshot(open, accept, query, &mut timing).await, Some("query"));
+        assert!(start.elapsed() < FIRST_MAP_WAIT, "首包已判定不合格，应立即查询");
+    }
+
+    /// 建流、首包和查询共用同一上限，不能串联成多次超时。
+    #[tokio::test(start_paused = true)]
+    async fn first_snapshot_shares_one_deadline() {
+        let mut timing = ConnectTiming::default();
+        let start = tokio::time::Instant::now();
+        let (_tx, rx) = tokio::sync::oneshot::channel::<u8>();
+        let open = after(Duration::from_secs(5), Ok::<_, ()>(Some(rx)));
+        let query = std::future::pending();
+        assert_eq!(first_snapshot(open, |_| true, query, &mut timing).await, None);
+        assert_eq!(start.elapsed().as_secs(), QUERY_TIMEOUT.as_secs());
     }
 
     #[test]
@@ -3306,5 +3428,144 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&empty);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 设置后，内核连接这个本地假控制服务器，不再停在创建 Device 之前。
+    static CONTROL_URL: Mutex<Option<String>> = Mutex::new(None);
+    pub(super) fn use_test_control(config: &mut Config) {
+        if let Some(url) = lock_unpoison(&CONTROL_URL).as_deref() {
+            config.control_server_url = url.parse().unwrap();
+        }
+    }
+
+    /// 从预热到挂载、卸载的完整内核，对接本地假控制服务器。
+    struct TestCore {
+        control: crate::support::FakeControl,
+        dir: PathBuf,
+        tun: std::os::unix::net::UnixDatagram,
+        _tun_peer: std::os::unix::net::UnixDatagram,
+        _server: tokio::runtime::Runtime,
+        _global: MutexGuard<'static, ()>,
+    }
+
+    impl TestCore {
+        fn warm(tag: &str) -> Self {
+            let global = lock_global();
+            assert!(stop_inner(true));
+            let server = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2).enable_all().build().unwrap();
+            let control = server.block_on(crate::support::FakeControl::start());
+            *lock_unpoison(&CONTROL_URL) = Some(control.url.clone());
+            let dir = fresh_test_dir(tag);
+            let identity = serde_json::to_vec(&new_login_identity(None).unwrap()).unwrap();
+            std::fs::write(dir.join(KEY_FILE_NAME), identity).unwrap();
+            let (tun, peer) = std::os::unix::net::UnixDatagram::pair().unwrap();
+            let core = Self { control, dir, tun, _tun_peer: peer, _server: server, _global: global };
+            core.start();
+            core
+        }
+
+        fn start(&self) {
+            start_warm_inner(self.dir.to_str().unwrap().into(), None);
+            self.wait_phase("warm");
+        }
+
+        fn attach(&self, session: &std::ffi::CStr) {
+            assert_eq!(ymesh_attach_tun(self.tun.as_raw_fd(), session.as_ptr()), 1);
+        }
+
+        fn connect(&self, session: &std::ffi::CStr) {
+            self.attach(session);
+            self.wait_phase("authorized");
+        }
+
+        /// 等到指定阶段。界面把连接途中的 error 当作最终失败，所以途中不允许出现。
+        fn wait_phase(&self, want: &str) {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                let (phase, cached, error) = {
+                    let shared = lock_shared();
+                    (shared.phase.clone(), shared.cached, shared.error.clone())
+                };
+                if phase == want && !cached { return; }
+                assert!(phase != "error", "等待 {want} 时出错：{error}");
+                assert!(phase != "authorized" || cached, "等待 {want} 时误报已连接");
+                assert!(Instant::now() < until, "等待 {want} 超时，停在 {phase}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    impl Drop for TestCore {
+        fn drop(&mut self) {
+            stop_inner(true);
+            *lock_unpoison(&CONTROL_URL) = None;
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn reconnect_is_confirmed_by_new_stream_without_registering() {
+        let core = TestCore::warm("reconnect");
+        core.connect(c"first");
+        assert_eq!(ymesh_detach_tun(), 1);
+        core.wait_phase("warm");
+        core.connect(c"second");
+        assert_eq!((core.control.registers(), core.control.streams()), (1, 2));
+        assert_eq!(lock_shared().session, "second");
+    }
+
+    /// 离线期间密钥过期：要直接进入登录流程，不能先报告网络错误。
+    #[test]
+    fn expired_key_on_reconnect_leads_to_login() {
+        let core = TestCore::warm("expired");
+        core.connect(c"first");
+        assert_eq!(ymesh_detach_tun(), 1);
+        core.wait_phase("warm");
+        core.control.behave(|b| {
+            b.key_expiry = Some("2020-01-01T00:00:00Z");
+            b.auth_url = Some("https://login.example.invalid/a/1");
+        });
+        core.attach(c"second");
+        core.wait_phase("authorizing");
+        assert_eq!(lock_shared().auth_url, "https://login.example.invalid/a/1");
+    }
+
+    /// 首包迟到时改由主动查询作答，同样不能把密钥已过期的节点当作已连接。
+    #[test]
+    fn expired_key_is_not_confirmed_by_query() {
+        let core = TestCore::warm("expired-query");
+        core.connect(c"first");
+        assert_eq!(ymesh_detach_tun(), 1);
+        core.wait_phase("warm");
+        core.control.behave(|b| {
+            b.first_map_delay = FIRST_MAP_WAIT * 2;
+            b.key_expiry = Some("2020-01-01T00:00:00Z");
+            b.auth_url = Some("https://login.example.invalid/a/1");
+        });
+        core.attach(c"second");
+        core.wait_phase("authorizing");
+    }
+
+    /// 控制模块已停止的内核不能再报告“已预热”，否则下次连接要白等到超时。
+    /// 停在 idle 会让扩展在连接前重建，且界面不会显示错误。
+    #[test]
+    fn dead_core_is_not_offered_for_next_connect() {
+        let core = TestCore::warm("dead");
+        // 首次注册连续失败后，控制模块会自行停止。
+        core.control.behave(|b| b.reject_registers = true);
+        core.attach(c"first");
+        let device = lock_device().clone().unwrap();
+        core_state().runtime.block_on(async {
+            let stopped = async { while device.is_authorized().await.is_ok() {} };
+            tokio::time::timeout(Duration::from_secs(5), stopped).await.expect("控制模块没有停止");
+        });
+        assert_eq!(ymesh_detach_tun(), 1);
+        core.wait_phase("idle");
+        assert!(!core_state().warm_alive.load(Ordering::SeqCst));
+
+        core.control.behave(|b| b.reject_registers = false);
+        core.start();
+        core.connect(c"second");
     }
 }

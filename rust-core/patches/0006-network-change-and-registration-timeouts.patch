@@ -1,0 +1,516 @@
+diff --git a/crates/control_plane/ts_control/src/client/connect.rs b/crates/control_plane/ts_control/src/client/connect.rs
+index 95af110..9765f9c 100644
+--- a/crates/control_plane/ts_control/src/client/connect.rs
++++ b/crates/control_plane/ts_control/src/client/connect.rs
+@@ -219,6 +219,7 @@ pub fn control_key_url(control_url: &Url) -> Result<Url, ConnectionError> {
+     Ok(key_url)
+ }
+ 
++/// Fetch the control server public key over a new HTTP connection.
+ #[tracing::instrument(skip_all, fields(%control_url), ret, err, level = "trace")]
+ pub async fn fetch_control_key(control_url: &Url) -> Result<MachinePublicKey, ConnectionError> {
+     let key_url = control_key_url(control_url)?;
+diff --git a/crates/control_plane/ts_control/src/client/map_stream.rs b/crates/control_plane/ts_control/src/client/map_stream.rs
+index 7c4cf02..43492fa 100644
+--- a/crates/control_plane/ts_control/src/client/map_stream.rs
++++ b/crates/control_plane/ts_control/src/client/map_stream.rs
+@@ -12,14 +12,19 @@ use url::Url;
+ 
+ use crate::{DialPlan, NodeId, NodeStatus};
+ 
++/// Failure while opening or serializing a control map request.
+ #[derive(Debug, thiserror::Error, Clone, Copy, Eq, PartialEq)]
+ pub enum MapStreamError {
++    /// Request serialization failed.
+     #[error("serialization error")]
+     SerDe,
++    /// HTTP transport failed for a reason not classified as recoverable.
+     #[error("unsuccessful HTTP request or upgrade")]
+     Http,
++    /// Control returned an unsuccessful status for the map request.
+     #[error("map request rejected by the control server")]
+     Rejected,
++    /// The transport was interrupted or unavailable.
+     #[error("Network error")]
+     NetworkError,
+ }
+@@ -169,10 +174,10 @@ pub fn map_stream_cached(
+                 let tmp = format!("{path}.{}.{seq}.tmp", std::process::id());
+                 if std::fs::write(&tmp, buf.as_ref()).is_ok() {
+                     if std::fs::rename(&tmp, path).is_err() {
+-                        let _ = std::fs::remove_file(&tmp);
++                        drop(std::fs::remove_file(&tmp));
+                     }
+                 } else {
+-                    let _ = std::fs::remove_file(&tmp);
++                    drop(std::fs::remove_file(&tmp));
+                 }
+             }
+         }
+@@ -188,6 +193,7 @@ pub fn cached_state_update_from_json(bytes: &[u8]) -> Option<StateUpdate> {
+     Some(state_update_from_response(map_response))
+ }
+ 
++/// Convert a decoded control response into a runtime state update.
+ pub fn state_update_from_response(map_response: MapResponse<'_>) -> StateUpdate {
+     let packetfilter = packet_filter(&map_response);
+ 
+diff --git a/crates/net/underlay/ts_netmon/src/lib.rs b/crates/net/underlay/ts_netmon/src/lib.rs
+index 39b1184..6a64c46 100644
+--- a/crates/net/underlay/ts_netmon/src/lib.rs
++++ b/crates/net/underlay/ts_netmon/src/lib.rs
+@@ -21,14 +21,14 @@ pub use id::{InterfaceId, MonType};
+ /// the runtime still advertises these local endpoints so peers on the same network can reach us
+ /// directly instead of waiting for relayed coordination.
+ #[cfg(target_env = "ohos")]
+-pub fn local_interface_addrs() -> Vec<ipnet::IpNet> {
++pub fn local_interface_addrs() -> std::io::Result<Vec<ipnet::IpNet>> {
+     use std::net::{Ipv4Addr, Ipv6Addr};
+ 
+     let mut out = Vec::new();
+     unsafe {
+         let mut head: *mut libc::ifaddrs = core::ptr::null_mut();
+         if libc::getifaddrs(&mut head) != 0 {
+-            return out;
++            return Err(std::io::Error::last_os_error());
+         }
+         let mut cur = head;
+         while !cur.is_null() {
+@@ -75,7 +75,7 @@ pub fn local_interface_addrs() -> Vec<ipnet::IpNet> {
+         }
+         libc::freeifaddrs(head);
+     }
+-    out
++    Ok(out)
+ }
+ #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+ pub use netmon::PlatformMon;
+diff --git a/crates/ts_runtime/src/control_runner.rs b/crates/ts_runtime/src/control_runner.rs
+index fd4d6c5..cb9dc12 100644
+--- a/crates/ts_runtime/src/control_runner.rs
++++ b/crates/ts_runtime/src/control_runner.rs
+@@ -13,6 +13,7 @@ use kameo::{
+     supervision::RestartPolicy,
+ };
+ use tokio::io::AsyncRead;
++use tokio_util::sync::CancellationToken;
+ use ts_control::{
+     ControlDialer, DialPlan, Endpoint, Error as ControlError, Node, RegistrationError, StateUpdate,
+     client::{HttpConn, MapStreamError, handle_ping, map_stream_cached, send_map_request},
+@@ -37,6 +38,10 @@ const REUSED_CONN_TIMEOUT: Duration = Duration::from_secs(3);
+ /// How long the control server may take to accept a map stream on a connection known to work.
+ const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+ 
++// Initial registration is a normal request; browser followup is intentionally a long poll.
++const REGISTER_TIMEOUT: Duration = Duration::from_secs(10);
++const AUTH_FOLLOWUP_TIMEOUT: Duration = Duration::from_secs(120);
++
+ /// How long to wait for an endpoint/latency update to be acknowledged.
+ const UPDATE_TIMEOUT: Duration = Duration::from_secs(5);
+ 
+@@ -102,6 +107,7 @@ pub struct ControlRunner {
+     online_retry: u8,
+     /// Map request waiting for the control server to accept it.
+     opening: Option<tokio::task::AbortHandle>,
++    registration_cancel: CancellationToken,
+     /// The netmap stream control is pushing updates on.
+     map_stream: Option<MapStream>,
+     /// Endpoints or latencies changed while no map stream was open to update.
+@@ -220,6 +226,7 @@ impl kameo::message::Message<GoOffline> for ControlRunner {
+         // keep the underlying HTTP/2 connection idle so reconnecting does not pay for a full
+         // TLS + Noise dial again.
+         self.close_map_stream();
++        self.registration_cancel.cancel();
+         for request in self.pending_initial_map.drain(..) {
+             request.send(None);
+         }
+@@ -304,7 +311,10 @@ impl ControlRunner {
+             self.open_map_stream(ctx, conn, true, open_timeout);
+         } else {
+             let params = self.params.clone();
+-            spawn_register_task(ctx.actor_ref(), conn, params, self.online_epoch).await;
++            self.registration_cancel.cancel();
++            self.registration_cancel = CancellationToken::new();
++            spawn_register_task(ctx.actor_ref(), conn, params, self.online_epoch,
++                self.registration_cancel.clone()).await;
+         }
+     }
+ 
+@@ -353,6 +363,7 @@ impl ControlRunner {
+     /// learn the authorization state keeps waiting for the next attempt.
+     fn abandon_session(&mut self) {
+         self.online_epoch = self.online_epoch.wrapping_add(1);
++        self.registration_cancel.cancel();
+         self.close_map_stream();
+         if !matches!(self.state, RegState::NotRegistered { .. }) {
+             self.state = RegState::NotRegistered {
+@@ -418,6 +429,7 @@ async fn spawn_register_task(
+     client: HttpConn,
+     params: Params,
+     epoch: u64,
++    cancel: CancellationToken,
+ ) {
+     Task::supervise_with(slf, {
+         let aref = slf.downgrade();
+@@ -428,20 +440,33 @@ async fn spawn_register_task(
+             let aref = aref.clone();
+             let client = client.clone();
+             let params = params.clone();
++            let cancel = cancel.clone();
+ 
+             async move {
+                 let mut followup = None;
+ 
+                 loop {
+-                    let result = ts_control::register(
++                    let interactive = followup.is_some();
++                    let deadline = if interactive { AUTH_FOLLOWUP_TIMEOUT } else { REGISTER_TIMEOUT };
++                    let request = ts_control::register(
+                         &params.config,
+                         &params.config.server_url,
+                         params.auth_key.as_deref(),
+-                        followup,
++                        followup.clone(),
+                         &params.env.keys,
+                         &client,
+-                    )
+-                    .await;
++                    );
++                    let result = tokio::select! {
++                        _ = cancel.cancelled() => return,
++                        result = tokio::time::timeout(deadline, request) => match result {
++                            Ok(result) => result,
++                            // A browser may still be open; renew the same followup instead of
++                            // starting a fresh authorization or declaring a network failure.
++                            Err(_) if interactive => continue,
++                            Err(_) => Err(RegistrationError::NetworkError),
++                        },
++                    };
++                    if cancel.is_cancelled() { return; }
+ 
+                     if let Err(RegistrationError::MachineNotAuthorized(Some(u))) = result {
+                         tracing::warn!(auth_url = %u, "machine not authorized");
+@@ -499,13 +524,15 @@ impl kameo::Actor for ControlRunner {
+             .await?;
+ 
+         let defer_registration = params.config.defer_registration;
++        let registration_cancel = CancellationToken::new();
+         // When deferred, keep the dialed control connection idle without registering, so the node
+         // stays offline until GoOnline registers over this same connection.
+         if !defer_registration {
+-            spawn_register_task(&slf, client.clone(), params.clone(), 0).await;
++            spawn_register_task(&slf, client.clone(), params.clone(), 0, registration_cancel.clone()).await;
+         }
+ 
+         params.env.subscribe::<direct::NewEndpoints>(&slf).await?;
++        params.env.subscribe::<direct::LocalNetworkChanged>(&slf).await?;
+         params
+             .env
+             .subscribe_store::<kv::DerpLatency>(&slf, KV_OWNER);
+@@ -534,6 +561,7 @@ impl kameo::Actor for ControlRunner {
+             conn: Some(client),
+             online_retry: 0,
+             opening: None,
++            registration_cancel,
+             map_stream: None,
+             update_pending: false,
+         })
+@@ -1044,6 +1072,17 @@ impl Message<StreamMessage<MapUpdate, (), u64>> for ControlRunner {
+     }
+ }
+ 
++impl Message<direct::LocalNetworkChanged> for ControlRunner {
++    type Reply = ();
++    async fn handle(&mut self, _: direct::LocalNetworkChanged, _: &mut Context<Self, Self::Reply>) {
++        // An idle connection may never report the change itself. Re-dial on next activation.
++        // An online stream is allowed to recover normally; do not drop valid traffic.
++        if !self.registration_started {
++            self.conn = None;
++        }
++    }
++}
++
+ impl Message<direct::NewEndpoints> for ControlRunner {
+     type Reply = ();
+ 
+@@ -1130,7 +1169,7 @@ pub(crate) async fn replay_cached_netmap(path: &str, env: &Env) {
+             .map(|age| age > NETMAP_CACHE_TTL)
+             .unwrap_or(true);
+         if stale {
+-            let _ = std::fs::remove_file(path);
++            drop(std::fs::remove_file(path));
+             return;
+         }
+     }
+diff --git a/crates/ts_runtime/src/direct.rs b/crates/ts_runtime/src/direct.rs
+index dbf5c23..3e57e04 100644
+--- a/crates/ts_runtime/src/direct.rs
++++ b/crates/ts_runtime/src/direct.rs
+@@ -58,6 +58,10 @@ pub struct DirectActor {
+     addrs_v6: Vec<Endpoint>,
+ 
+     reachable: ts_bart::Table<()>,
++    #[cfg(target_env = "ohos")]
++    interfaces: Option<std::collections::BTreeSet<ipnet::IpNet>>,
++    #[cfg(target_env = "ohos")]
++    local_changed: Option<std::time::Instant>,
+ 
+     env: Env,
+ }
+@@ -65,6 +69,14 @@ pub struct DirectActor {
+ #[derive(Clone, Debug)]
+ pub struct NewEndpoints(pub Arc<[Endpoint]>);
+ 
++/// A new physical interface snapshot (not a transient TUN or redundant scan).
++#[derive(Clone, Copy, Debug)]
++pub(crate) struct LocalNetworkChanged;
++
++#[cfg(target_env = "ohos")]
++#[derive(Clone, Copy)]
++struct PollLocalAddresses;
++
+ struct UdpRx(io::Result<HashMap<SocketAddr, Vec<PacketMut>>>);
+ struct UdpTx(ToUnderlay);
+ 
+@@ -97,28 +109,13 @@ impl DirectActor {
+     fn ingest_local_addr(&mut self, addr: ipnet::IpNet) {
+         let ip = addr.addr();
+ 
+-        let invalid = match ip {
+-            IpAddr::V4(v4) => {
+-                v4.is_broadcast()
+-                    || v4.is_loopback()
+-                    || v4.is_unspecified()
+-                    || v4.is_documentation()
+-                    || v4.is_multicast()
+-            }
+-            IpAddr::V6(v6) => v6.is_multicast() || v6.is_unspecified() || v6.is_loopback(),
+-        };
+-
+-        if invalid {
+-            return;
+-        }
+-
+-        if is_tailscale(&ip) {
++        if !usable_local_ip(ip) {
+             return;
+         }
+ 
+         let Some(port) = self
+             .sock(ip.is_ipv4())
+-            .map(|x| x.local_addr().unwrap().port())
++            .and_then(|x| x.local_addr().ok().map(|addr| addr.port()))
+         else {
+             return;
+         };
+@@ -155,6 +152,34 @@ impl DirectActor {
+ 
+         self.reachable.insert(addr, ());
+     }
++
++    #[cfg(target_env = "ohos")]
++    async fn poll_local_addresses(&mut self) {
++        let addrs = match ts_netmon::local_interface_addrs() {
++            Ok(addrs) => local_address_snapshot(addrs, self.sock6.is_some()),
++            Err(error) => {
++                tracing::warn!(%error, "enumerating local interfaces");
++                return; // A failed scan must not erase valid endpoints.
++            }
++        };
++        if self.interfaces.as_ref() == Some(&addrs) {
++            return;
++        }
++        let changed = self.interfaces.is_some();
++        self.addrs_v4.clear();
++        self.addrs_v6.clear();
++        self.reachable.clear();
++        for addr in addrs.iter().copied() {
++            self.ingest_local_addr(addr);
++        }
++        self.interfaces = Some(addrs);
++        if changed {
++            self.local_changed = Some(std::time::Instant::now());
++            self.stun_addr = None;
++            let _ = self.env.publish_noretain(LocalNetworkChanged).await;
++        }
++        let _ = self.publish_endpoints().await;
++    }
+ }
+ 
+ impl kameo::Actor for DirectActor {
+@@ -197,17 +222,23 @@ impl kameo::Actor for DirectActor {
+             addrs_v4: vec![],
+             addrs_v6: vec![],
+             reachable: Default::default(),
++            #[cfg(target_env = "ohos")]
++            interfaces: None,
++            #[cfg(target_env = "ohos")]
++            local_changed: None,
+             tx,
+         };
+ 
+-        // HarmonyOS has no route-socket netmon, so enumerate local interface addresses once at
+-        // startup to advertise LAN endpoints in addition to the STUN-discovered one.
++        // HarmonyOS has no route-socket netmon. Refresh the physical interface snapshot on a
++        // bounded timer, and only publish when usable addresses actually change.
+         #[cfg(target_env = "ohos")]
+         {
+-            for addr in ts_netmon::local_interface_addrs() {
+-                actor.ingest_local_addr(addr);
+-            }
+-            let _ = actor.publish_endpoints().await;
++            actor.poll_local_addresses().await;
++            actor.env.scheduler.tell(
++                kameo_actors::scheduler::SetInterval::new(
++                    slf.downgrade(), std::time::Duration::from_secs(3), PollLocalAddresses,
++                ).set_missed_tick_behaviour(tokio::time::MissedTickBehavior::Skip),
++            ).await?;
+         }
+ 
+         Ok(actor)
+@@ -303,6 +334,52 @@ fn is_tailscale(ip: &IpAddr) -> bool {
+     }
+ }
+ 
++fn usable_local_ip(ip: IpAddr) -> bool {
++    let invalid = match ip {
++        IpAddr::V4(v4) => v4.is_broadcast() || v4.is_loopback() || v4.is_unspecified()
++            || v4.is_documentation() || v4.is_multicast(),
++        IpAddr::V6(v6) => v6.is_multicast() || v6.is_unspecified() || v6.is_loopback(),
++    };
++    !invalid && !is_tailscale(&ip)
++}
++
++#[cfg(any(target_env = "ohos", test))]
++fn local_address_snapshot(
++    addrs: impl IntoIterator<Item = ipnet::IpNet>,
++    ipv6: bool,
++) -> std::collections::BTreeSet<ipnet::IpNet> {
++    addrs.into_iter()
++        .filter(|addr| usable_local_ip(addr.addr()) && (addr.addr().is_ipv4() || ipv6))
++        .collect()
++}
++
++#[cfg(target_env = "ohos")]
++impl Message<PollLocalAddresses> for DirectActor {
++    type Reply = ();
++    async fn handle(&mut self, _: PollLocalAddresses, _: &mut Context<Self, Self::Reply>) {
++        self.poll_local_addresses().await;
++    }
++}
++
++#[cfg(test)]
++mod address_snapshot_tests {
++    use super::*;
++
++    #[test]
++    fn snapshots_ignore_tun_duplicates_and_order_but_detect_network_change() {
++        let parse = |items: &[&str]| items.iter().map(|s| s.parse::<ipnet::IpNet>().unwrap()).collect::<Vec<_>>();
++        let first = local_address_snapshot(parse(&["192.168.1.5/24", "10.1.1.2/24", "100.64.1.1/32",
++            "fd7a:115c:a1e0::1/128", "127.0.0.1/8"]), true);
++        let reordered = local_address_snapshot(parse(&["10.1.1.2/24", "192.168.1.5/24",
++            "192.168.1.5/24", "100.100.0.1/32"]), true);
++        assert_eq!(first, reordered);
++        assert_eq!(first.len(), 2);
++        let changed = local_address_snapshot(parse(&["10.1.1.2/24", "192.168.2.5/24"]), true);
++        assert_ne!(first, changed);
++        assert!(local_address_snapshot(parse(&["::1/128", "fe80::1/64", "100.64.0.1/32"]), false).is_empty());
++    }
++}
++
+ impl Message<Arc<netmon::State>> for DirectActor {
+     type Reply = ();
+ 
+@@ -323,8 +400,12 @@ impl Message<StunAddress> for DirectActor {
+     type Reply = ();
+ 
+     async fn handle(&mut self, msg: StunAddress, _ctx: &mut Context<Self, Self::Reply>) {
++        #[cfg(target_env = "ohos")]
++        if self.local_changed.is_some_and(|changed| msg.measured < changed) {
++            return;
++        }
+         self.stun_addr = Some(msg.addr);
+-        self.publish_endpoints().await.unwrap()
++        let _ = self.publish_endpoints().await;
+     }
+ }
+ 
+diff --git a/crates/ts_runtime/src/multiderp/uniderp.rs b/crates/ts_runtime/src/multiderp/uniderp.rs
+index 5d329b1..c0b9959 100644
+--- a/crates/ts_runtime/src/multiderp/uniderp.rs
++++ b/crates/ts_runtime/src/multiderp/uniderp.rs
+@@ -15,11 +15,11 @@ use ts_control::DerpRegion;
+ use ts_dataplane::async_tokio::{FromUnderlay, Rx, ToUnderlay, Tx};
+ use ts_derp::RegionId;
+ use ts_keys::NodeKeyPair;
+-use ts_transport::{BatchRecvIter, DynEndpoint, UnderlayTransport, UnderlayTransportId};
++use ts_transport::{BatchRecvIter, UnderlayTransport, UnderlayTransportId};
+ 
+ use crate::{
+     Task,
+-    control_runner::{self, recovery_delay},
++    control_runner::recovery_delay,
+     dataplane::{DataplaneActor, NewUnderlayTransport},
+     derp_latency,
+     env::Env,
+@@ -393,6 +393,8 @@ mod tests {
+     use ts_derp::{IpUsage, RegionInfo, ServerConnInfo};
+ 
+     use super::*;
++    use crate::control_runner;
++    use ts_transport::DynEndpoint;
+ 
+     const LIMIT: Duration = Duration::from_secs(5);
+ 
+diff --git a/crates/ts_runtime/src/stunner.rs b/crates/ts_runtime/src/stunner.rs
+index 12a2344..6e41c2d 100644
+--- a/crates/ts_runtime/src/stunner.rs
++++ b/crates/ts_runtime/src/stunner.rs
+@@ -12,7 +12,7 @@ use ts_derp::IpUsage;
+ use ts_netcheck::stun::TransactionId;
+ use zerocopy::IntoBytes;
+ 
+-use crate::{dataplane::IncomingStunMsg, direct::DirectActor, env::Env, kv};
++use crate::{dataplane::IncomingStunMsg, direct::{DirectActor, LocalNetworkChanged}, env::Env, kv};
+ 
+ const KV_OWNER: ts_kv_store::Owner = ts_kv_store::Owner("stunner");
+ 
+@@ -31,6 +31,7 @@ impl Stunner {
+         }
+ 
+         for &server in &self.servers {
++            let measured = Instant::now();
+             if let Ok(Some(x)) =
+                 tokio::time::timeout(Duration::from_secs(3), self.stun_once(server)).await
+             {
+@@ -39,7 +40,7 @@ impl Stunner {
+                 self.env
+                     .publish(StunAddress {
+                         addr: x,
+-                        measured: Instant::now(),
++                        measured,
+                     })
+                     .await
+                     .unwrap();
+@@ -80,6 +81,7 @@ impl kameo::Actor for Stunner {
+ 
+     async fn on_start(env: Self::Args, slf: ActorRef<Self>) -> Result<Self, Self::Error> {
+         env.subscribe_store::<kv::DerpMap>(&slf, KV_OWNER);
++        env.subscribe::<LocalNetworkChanged>(&slf).await?;
+ 
+         env.scheduler
+             .tell(
+@@ -101,6 +103,13 @@ impl kameo::Actor for Stunner {
+     }
+ }
+ 
++impl Message<LocalNetworkChanged> for Stunner {
++    type Reply = ();
++    async fn handle(&mut self, _: LocalNetworkChanged, _: &mut Context<Self, Self::Reply>) {
++        self.try_stun().await;
++    }
++}
++
+ impl Message<Tick> for Stunner {
+     type Reply = ();
+ 

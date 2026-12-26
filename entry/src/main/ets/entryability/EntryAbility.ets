@@ -1,3 +1,4 @@
+import { hasAcceptedPrivacy, PRIVACY_ACCEPTED_EVENT } from '../common/FirstLaunchPrivacy';
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -16,6 +17,11 @@ import { MeshStore } from '../engine/MeshStore';
 const DOMAIN = 0x0000;
 
 export default class EntryAbility extends UIAbility {
+  private privacyAccepted: boolean = false;
+  private readonly onPrivacyAccepted = (): void => {
+    this.privacyAccepted = hasAcceptedPrivacy(this.context);
+    if (this.privacyAccepted) this.preparePrivacyBusiness();
+  };
   private mainWindow: window.Window | null = null;
   private stage: window.WindowStage | null = null;
   private appearanceMode: string = APPEARANCE_SYSTEM;
@@ -26,6 +32,8 @@ export default class EntryAbility extends UIAbility {
   };
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.privacyAccepted = hasAcceptedPrivacy(this.context);
+    try { this.context.eventHub.on(PRIVACY_ACCEPTED_EVENT, this.onPrivacyAccepted); } catch (_) {}
     AppStorage.setOrCreate<number>('safeTop', 0);
     AppStorage.setOrCreate<number>('safeBottom', 0);
     AppStorage.setOrCreate<number>('safeLeft', 0);
@@ -41,6 +49,10 @@ export default class EntryAbility extends UIAbility {
     } catch (error) {
       hilog.warn(DOMAIN, 'YMesh', 'apply appearance/language failed: %{public}s', JSON.stringify(error));
     }
+    if (this.privacyAccepted) this.preparePrivacyBusiness();
+  }
+
+  private preparePrivacyBusiness(): void {
     try {
       const version = NativeCore.version();
       const probe = NativeCore.status();
@@ -61,7 +73,7 @@ export default class EntryAbility extends UIAbility {
       hilog.error(DOMAIN, 'YMesh', 'getMainWindowSync failed: %{public}s', JSON.stringify(error));
     }
 
-    windowStage.loadContent('pages/Index', (err) => {
+    windowStage.loadContent(this.privacyAccepted ? 'pages/Index' : 'pages/PrivacyConsent', (err) => {
       if (err.code) {
         hilog.error(DOMAIN, 'YMesh', 'loadContent failed: %{public}s', JSON.stringify(err));
         return;
@@ -74,15 +86,16 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
-    MeshStore.getInstance().onAppForeground();
+    if (this.privacyAccepted) MeshStore.getInstance().onAppForeground();
   }
 
   onBackground(): void {
-    MeshStore.getInstance().onAppBackground();
+    if (this.privacyAccepted) MeshStore.getInstance().onAppBackground();
   }
 
   onDestroy(): void {
-    MeshStore.getInstance().onAppDestroyed();
+    try { this.context.eventHub.off(PRIVACY_ACCEPTED_EVENT, this.onPrivacyAccepted); } catch (_) {}
+    if (this.privacyAccepted) MeshStore.getInstance().onAppDestroyed();
   }
 
   onWindowStageDestroy(): void {

@@ -1,0 +1,135 @@
+diff --git a/crates/ts_runtime/src/control_runner.rs b/crates/ts_runtime/src/control_runner.rs
+index cb9dc12..e7b9137 100644
+--- a/crates/ts_runtime/src/control_runner.rs
++++ b/crates/ts_runtime/src/control_runner.rs
+@@ -112,6 +112,8 @@ pub struct ControlRunner {
+     map_stream: Option<MapStream>,
+     /// Endpoints or latencies changed while no map stream was open to update.
+     update_pending: bool,
++    /// At most one best-effort endpoint/latency update per online epoch.
++    update_in_flight: Option<tokio_util::task::AbortOnDropHandle<()>>,
+ }
+ 
+ struct MapStream {
+@@ -351,6 +353,9 @@ impl ControlRunner {
+ 
+     fn close_map_stream(&mut self) {
+         self.initial_map = None;
++        // The next map stream carries the newest endpoints/latencies; abandon old updates.
++        drop(self.update_in_flight.take());
++        self.update_pending = false;
+         if let Some(opening) = self.opening.take() {
+             opening.abort();
+         }
+@@ -564,6 +569,7 @@ impl kameo::Actor for ControlRunner {
+             registration_cancel,
+             map_stream: None,
+             update_pending: false,
++            update_in_flight: None,
+         })
+     }
+ }
+@@ -796,22 +802,58 @@ async fn with_map_request<T>(
+ }
+ 
+ impl ControlRunner {
+-    async fn update_map_request(&mut self) {
++    fn update_map_request(&mut self, ctx: &mut Context<ControlRunner, ()>) {
+         let (RegState::Registered(conn), Some(_)) = (&self.state, &self.map_stream) else {
+-            tracing::debug!("no map stream open, holding back map request update");
+             self.update_pending = true;
+             return;
+         };
++        if self.update_in_flight.is_some() {
++            // Coalesce bursts of endpoints and relay latency changes, read the newest values
++            // when the current request completes; never create an unbounded queue.
++            self.update_pending = true;
++            return;
++        }
+ 
+-        let url = self.params.config.server_url.join("machine/map").unwrap();
+-        let update = with_map_request(&self.params, &self.endpoints, false, async |req| {
+-            send_map_request(req, &url, conn).await
++        self.update_pending = false;
++        let conn = conn.clone();
++        let params = self.params.clone();
++        let endpoints = self.endpoints.clone();
++        let epoch = self.online_epoch;
++        let aref = ctx.actor_ref().downgrade();
++        let task = tokio::spawn(async move {
++            let url = params.config.server_url.join("machine/map").unwrap();
++            let update = with_map_request(&params, &endpoints, false, async |req| {
++                send_map_request(req, &url, &conn).await
++            });
++            // Endpoint/latency publication is not a prerequisite for control map confirmation.
++            // Bound the request without blocking the control actor mailbox.
++            match tokio::time::timeout(UPDATE_TIMEOUT, update).await {
++                Ok(Ok(_)) => {}
++                Ok(Err(e)) => tracing::warn!(error = %e, "updating map request"),
++                Err(_) => tracing::warn!("timed out updating map request"),
++            }
++            if let Some(aref) = aref.upgrade() {
++                drop(aref.tell(MapUpdateFinished { epoch }).await);
++            }
+         });
+-        // The map stream tells whether the connection is lost, a failed update alone does not.
+-        match tokio::time::timeout(UPDATE_TIMEOUT, update).await {
+-            Ok(Ok(_)) => {}
+-            Ok(Err(e)) => tracing::warn!(error = %e, "updating map request"),
+-            Err(_) => tracing::warn!("timed out updating map request"),
++        self.update_in_flight = Some(tokio_util::task::AbortOnDropHandle::new(task));
++    }
++}
++
++struct MapUpdateFinished {
++    epoch: u64,
++}
++
++impl Message<MapUpdateFinished> for ControlRunner {
++    type Reply = ();
++
++    async fn handle(&mut self, msg: MapUpdateFinished, ctx: &mut Context<Self, Self::Reply>) {
++        if msg.epoch != self.online_epoch {
++            return;
++        }
++        drop(self.update_in_flight.take());
++        if self.update_pending {
++            self.update_map_request(ctx);
+         }
+     }
+ }
+@@ -953,8 +995,7 @@ impl Message<MapOpened> for ControlRunner {
+         }
+ 
+         if self.update_pending {
+-            self.update_pending = false;
+-            self.update_map_request().await;
++            self.update_map_request(ctx);
+         }
+     }
+ }
+@@ -1086,13 +1127,13 @@ impl Message<direct::LocalNetworkChanged> for ControlRunner {
+ impl Message<direct::NewEndpoints> for ControlRunner {
+     type Reply = ();
+ 
+-    async fn handle(&mut self, msg: direct::NewEndpoints, _ctx: &mut Context<Self, Self::Reply>) {
++    async fn handle(&mut self, msg: direct::NewEndpoints, ctx: &mut Context<Self, Self::Reply>) {
+         if self.endpoints == msg.0.as_ref() {
+             return;
+         }
+ 
+         self.endpoints = msg.0.to_vec();
+-        self.update_map_request().await;
++        self.update_map_request(ctx);
+     }
+ }
+ 
+@@ -1107,7 +1148,7 @@ impl Message<ts_kv_store_kameo::Message<kv::Notification>> for ControlRunner {
+         match msg {
+             StreamMessage::Next(notifications) => {
+                 if kv::has_derp_latency(&notifications) {
+-                    self.update_map_request().await;
++                    self.update_map_request(ctx);
+                 }
+             }
+             StreamMessage::Finished(()) => {

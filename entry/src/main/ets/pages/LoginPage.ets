@@ -1,3 +1,4 @@
+import { PrivacyPolicyLink } from '../components/PrivacyPolicyView';
 import { common } from '@kit.AbilityKit';
 import { promptAction, window } from '@kit.ArkUI';
 import { showAppToast, dialogMaterial, showConfirmDialog } from '../common/Popup';
@@ -591,6 +592,7 @@ export struct LoginPage {
         .width('100%')
 
         Column({ space: 6 }) {
+          PrivacyPolicyLink()
           Text($r('app.string.login_preview_footer'))
             .fontSize(11)
             .fontColor($r('app.color.brand_faint'))

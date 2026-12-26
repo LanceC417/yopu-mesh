@@ -1,0 +1,1506 @@
+diff --git a/crates/control_plane/ts_control/src/client/map_stream.rs b/crates/control_plane/ts_control/src/client/map_stream.rs
+index 772d022..7c4cf02 100644
+--- a/crates/control_plane/ts_control/src/client/map_stream.rs
++++ b/crates/control_plane/ts_control/src/client/map_stream.rs
+@@ -18,6 +18,8 @@ pub enum MapStreamError {
+     SerDe,
+     #[error("unsuccessful HTTP request or upgrade")]
+     Http,
++    #[error("map request rejected by the control server")]
++    Rejected,
+     #[error("Network error")]
+     NetworkError,
+ }
+@@ -48,7 +50,7 @@ impl From<MapStreamError> for crate::Error {
+                 crate::InternalErrorKind::SerDe,
+                 crate::Operation::MapRequest,
+             ),
+-            MapStreamError::Http => {
++            MapStreamError::Http | MapStreamError::Rejected => {
+                 crate::Error::Internal(crate::InternalErrorKind::Http, crate::Operation::MapRequest)
+             }
+             MapStreamError::NetworkError => {
+@@ -339,7 +341,7 @@ pub async fn send_map_request(
+             status = status.as_u16(),
+             "failed to register map updates with unsuccessful HTTP status code"
+         );
+-        return Err(MapStreamError::Http);
++        return Err(MapStreamError::Rejected);
+     }
+ 
+     Ok(resp.into_read())
+diff --git a/crates/control_plane/ts_control/src/client/mod.rs b/crates/control_plane/ts_control/src/client/mod.rs
+index b048388..4bca219 100644
+--- a/crates/control_plane/ts_control/src/client/mod.rs
++++ b/crates/control_plane/ts_control/src/client/mod.rs
+@@ -17,7 +17,8 @@ pub use connect::{
+     read_challenge_packet, upgrade_ts2021,
+ };
+ pub use map_stream::{
+-    FilterUpdate, PeerUpdate, SelfProfile, StateUpdate, cached_state_update_from_json, map_stream,
++    FilterUpdate, MapStreamError, PeerUpdate, SelfProfile, StateUpdate,
++    cached_state_update_from_json, map_stream,
+     map_stream_cached, send_map_request, state_update_from_response,
+ };
+ pub use ping::handle_ping;
+diff --git a/crates/control_plane/ts_control/src/control_dialer.rs b/crates/control_plane/ts_control/src/control_dialer.rs
+index d50e407..cfd57b0 100644
+--- a/crates/control_plane/ts_control/src/control_dialer.rs
++++ b/crates/control_plane/ts_control/src/control_dialer.rs
+@@ -79,8 +79,8 @@ impl Debug for ControlTcpDialer<'_> {
+ 
+ impl TcpDialer for ControlTcpDialer<'_> {
+     async fn dial(self, host: &str, port: u16) -> tokio::io::Result<TcpStream> {
+-        match self {
+-            ControlTcpDialer::UseDns => TcpStream::connect(format!("{host}:{port}")).await,
++        let stream = match self {
++            ControlTcpDialer::UseDns => TcpStream::connect(format!("{host}:{port}")).await?,
+             ControlTcpDialer::Planned {
+                 candidate,
+                 attempted: used,
+@@ -92,14 +92,22 @@ impl TcpDialer for ControlTcpDialer<'_> {
+                     DialMode::Ip(ip) => {
+                         TcpStream::connect((ip, port))
+                             .timeout(candidate.timeout)
+-                            .await?
++                            .await??
+                     }
+                     DialMode::Ace { .. } => {
+                         unimplemented!()
+                     }
+                 }
+             }
++        };
++
++        // Requests are written as separate header and body frames. With Nagle's algorithm enabled,
++        // the body is held back until the header is acknowledged, costing a round trip per request.
++        if let Err(e) = stream.set_nodelay(true) {
++            tracing::warn!(error = %e, "disabling nagle on control connection");
+         }
++
++        Ok(stream)
+     }
+ }
+ 
+@@ -265,3 +273,40 @@ where
+ 
+     Ok(h2_conn)
+ }
++
++#[cfg(test)]
++mod tests {
++    use core::{net::Ipv4Addr, time::Duration};
++
++    use tokio::net::TcpListener;
++
++    use super::*;
++
++    /// Control requests are small and written in several pieces: with Nagle's algorithm enabled,
++    /// each one waits an extra round trip for the ACK of the previous piece.
++    async fn dialed_nodelay(mut dialer: ControlDialer) -> bool {
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
++        let port = listener.local_addr().unwrap().port();
++
++        let stream = dialer.next_dialer().dial("127.0.0.1", port).await.unwrap();
++        stream.nodelay().unwrap()
++    }
++
++    #[tokio::test]
++    async fn dns_dial_disables_nagle() {
++        assert!(dialed_nodelay(ControlDialer::default()).await);
++    }
++
++    #[tokio::test]
++    async fn planned_dial_disables_nagle() {
++        let mut dialer = ControlDialer::default();
++        dialer.update_dial_plan(&DialPlan::Plan(vec![DialCandidate {
++            mode: DialMode::Ip(Ipv4Addr::LOCALHOST.into()),
++            timeout: Duration::from_secs(5),
++            start_delay_sec: Duration::ZERO,
++            priority: 1,
++        }]));
++
++        assert!(dialed_nodelay(dialer).await);
++    }
++}
+diff --git a/crates/net/underlay/ts_derp/src/client.rs b/crates/net/underlay/ts_derp/src/client.rs
+index 726ddb6..6a5cfa1 100644
+--- a/crates/net/underlay/ts_derp/src/client.rs
++++ b/crates/net/underlay/ts_derp/src/client.rs
+@@ -34,7 +34,10 @@ pub struct Client<Io> {
+ pub async fn connect<'c>(
+     region: impl IntoIterator<Item = &'c ServerConnInfo>,
+ ) -> Result<Option<DefaultIo>, Error> {
+-    let Some((conn, _, addr)) = crate::dial::dial_region_tls(region).await.unwrap() else {
++    let Some((conn, _, addr)) = crate::dial::dial_region_tls(region)
++        .await
++        .map_err(std::io::Error::other)?
++    else {
+         return Ok(None);
+     };
+ 
+@@ -214,7 +217,9 @@ impl Client<DefaultIo> {
+         region: impl IntoIterator<Item = &'c ServerConnInfo>,
+         node_keypair: &NodeKeyPair,
+     ) -> Result<Self, Error> {
+-        let conn = connect(region).await?.unwrap();
++        let conn = connect(region).await?.ok_or_else(|| {
++            std::io::Error::new(std::io::ErrorKind::NotConnected, "no derp server reachable")
++        })?;
+ 
+         Client::handshake(conn, node_keypair).await
+     }
+diff --git a/crates/net/underlay/ts_derp/src/dial.rs b/crates/net/underlay/ts_derp/src/dial.rs
+index 8969648..fddc07c 100644
+--- a/crates/net/underlay/ts_derp/src/dial.rs
++++ b/crates/net/underlay/ts_derp/src/dial.rs
+@@ -189,7 +189,15 @@ pub async fn dial_server(server: &ServerConnInfo) -> Result<Option<TcpStream>, E
+         // A JoinError is either a cancellation (not the case by inspection) or a task panic.
+         // Hence, this unwrap just forwards the inner panic, which is the behavior we want here.
+         match task.unwrap() {
+-            Ok(Some(stream)) => return Ok(Some(stream)),
++            Ok(Some(stream)) => {
++                // Relayed packets are latency-sensitive: don't let Nagle's algorithm hold small
++                // frames back until the previous one is acknowledged.
++                if let Err(e) = stream.set_nodelay(true) {
++                    tracing::warn!(error = %e, "disabling nagle on derp connection");
++                }
++
++                return Ok(Some(stream));
++            }
+             Ok(None) => {
+                 continue;
+             }
+@@ -223,3 +231,42 @@ async fn dial_by_ipusage(
+         IpUsage::UseDns => TcpStream::connect((hostname, port)).await.map(Some),
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use core::net::{Ipv4Addr, Ipv6Addr};
++
++    use tokio::net::TcpListener;
++
++    use super::*;
++
++    /// DERP carries small interactive packets: Nagle's algorithm would hold each one back until
++    /// the previous one is acknowledged.
++    async fn dialed_nodelay(ipv4: IpUsage<Ipv4Addr>) -> bool {
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
++        let port = listener.local_addr().unwrap().port();
++
++        let stream = dial_server(&ServerConnInfo {
++            hostname: "127.0.0.1".to_owned(),
++            ipv4,
++            ipv6: IpUsage::<Ipv6Addr>::Disable,
++            https_port: port,
++            ..ServerConnInfo::default_from_url(&"https://127.0.0.1".parse().unwrap()).unwrap()
++        })
++        .await
++        .unwrap()
++        .unwrap();
++
++        stream.nodelay().unwrap()
++    }
++
++    #[tokio::test]
++    async fn fixed_addr_dial_disables_nagle() {
++        assert!(dialed_nodelay(IpUsage::FixedAddr(Ipv4Addr::LOCALHOST)).await);
++    }
++
++    #[tokio::test]
++    async fn dns_dial_disables_nagle() {
++        assert!(dialed_nodelay(IpUsage::UseDns).await);
++    }
++}
+diff --git a/crates/ts_runtime/Cargo.toml b/crates/ts_runtime/Cargo.toml
+index be88247..939549b 100644
+--- a/crates/ts_runtime/Cargo.toml
++++ b/crates/ts_runtime/Cargo.toml
+@@ -56,6 +56,7 @@ zerocopy.workspace = true
+ 
+ [dev-dependencies]
+ itertools.workspace = true
++tokio = { workspace = true, features = ["test-util"] }
+ tokio-test = "0.4"
+ 
+ [features]
+diff --git a/crates/ts_runtime/src/control_runner.rs b/crates/ts_runtime/src/control_runner.rs
+index 5bd7335..fd4d6c5 100644
+--- a/crates/ts_runtime/src/control_runner.rs
++++ b/crates/ts_runtime/src/control_runner.rs
+@@ -1,5 +1,8 @@
+ use core::net::{Ipv4Addr, Ipv6Addr};
+-use std::sync::Arc;
++use std::{
++    sync::Arc,
++    time::{Duration, Instant, SystemTime},
++};
+ 
+ use futures::StreamExt;
+ use kameo::{
+@@ -9,9 +12,10 @@ use kameo::{
+     reply::DelegatedReply,
+     supervision::RestartPolicy,
+ };
++use tokio::io::AsyncRead;
+ use ts_control::{
+     ControlDialer, DialPlan, Endpoint, Error as ControlError, Node, RegistrationError, StateUpdate,
+-    client::{HttpConn, handle_ping, map_stream_cached, send_map_request},
++    client::{HttpConn, MapStreamError, handle_ping, map_stream_cached, send_map_request},
+ };
+ 
+ use crate::{
+@@ -22,8 +26,45 @@ use crate::{
+     kv,
+ };
+ 
++type InitialMap = tokio::sync::oneshot::Receiver<(Instant, Arc<StateUpdate>)>;
++
++/// How long the control server may take to accept a map stream on a connection kept from before.
++///
++/// A connection that died while idle (e.g. the device changed networks) often reports no error, so
++/// this bounds how long going online can be stuck on it before dialing a new one.
++const REUSED_CONN_TIMEOUT: Duration = Duration::from_secs(3);
++
++/// How long the control server may take to accept a map stream on a connection known to work.
++const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
++
++/// How long to wait for an endpoint/latency update to be acknowledged.
++const UPDATE_TIMEOUT: Duration = Duration::from_secs(5);
++
++/// Upper bound on the pause between recovery attempts.
++const RECOVERY_DELAY_MAX: Duration = Duration::from_secs(10);
+ 
+-type InitialMap = tokio::sync::oneshot::Receiver<(std::time::Instant, Arc<StateUpdate>)>;
++/// A map stream that lasted this long was healthy: the next recovery starts without a pause.
++const STABLE_STREAM: Duration = Duration::from_secs(30);
++
++/// Pause before recovery attempt `retry`: the first is immediate, later ones back off.
++pub(crate) fn recovery_delay(retry: u8) -> Duration {
++    match retry {
++        0 => Duration::ZERO,
++        n => (Duration::from_millis(500) * (1 << (n - 1).min(8))).min(RECOVERY_DELAY_MAX),
++    }
++}
++
++/// Whether `node` is known to have an expired node key. Control encodes "never expires" as a zero
++/// time, far before the epoch.
++fn node_key_expired(node: Option<&Node>) -> bool {
++    let Some(expiry) = node.and_then(|node| node.node_key_expiry) else {
++        return false;
++    };
++    let now = SystemTime::now()
++        .duration_since(SystemTime::UNIX_EPOCH)
++        .map_or(0, |since| since.as_secs() as i64);
++    (1..=now).contains(&expiry.as_second())
++}
+ 
+ /// Actor responsible for maintaining the connection to control.
+ ///
+@@ -38,20 +79,48 @@ pub struct ControlRunner {
+     self_profile: Option<ts_control::SelfProfile>,
+     pending_node_requests: Vec<PendingNodeRequest>,
+ 
+-    /// Whether the registration task has been spawned.
++    /// Whether the node is online or on its way there. Lost connections are only recovered while
++    /// this is set.
+     registration_started: bool,
+-    /// Incremented by every `GoOffline` so an in-flight `GoOnline` dial cannot resurrect the
+-    /// registration after the node went offline.
++    /// Identifies the current attempt to be online. Changed by every `GoOffline` and every
++    /// recovery, so results of earlier dials, registrations and streams are ignored.
+     online_epoch: u64,
++    /// Whether the control server ever accepted this node. Until then, failures are reported by
++    /// stopping instead of being retried indefinitely.
++    registered_once: bool,
++    /// Whether to open the next map stream without registering first. Registration belongs to the
++    /// node key, not to the connection, so it only has to be repeated once control disagrees.
++    skip_register: bool,
+     // Owned by this registration only. Disk replay never writes to this channel.
+     initial_map: Option<InitialMap>,
+-    /// Control HTTP/2 connection kept idle while offline so `GoOnline` can re-register without
+-    /// a full TLS/Noise redial; dropped if re-registration fails.
+-    idle_conn: Option<HttpConn>,
+-    /// Automatic redial attempts after a reused/ongoing control connection failed.
++    /// Requests for `initial_map` made before the map stream was open.
++    pending_initial_map: Vec<ReplySender<Option<InitialMap>>>,
++    /// Control HTTP/2 connection. Kept while offline so `GoOnline` does not pay for a full
++    /// TCP + TLS + Noise dial; dropped once it fails.
++    conn: Option<HttpConn>,
++    /// Consecutive attempts to get (back) online.
+     online_retry: u8,
+-    /// Handle used to abort the attached netmap stream when going offline.
+-    map_stream: Option<tokio::task::AbortHandle>,
++    /// Map request waiting for the control server to accept it.
++    opening: Option<tokio::task::AbortHandle>,
++    /// The netmap stream control is pushing updates on.
++    map_stream: Option<MapStream>,
++    /// Endpoints or latencies changed while no map stream was open to update.
++    update_pending: bool,
++}
++
++struct MapStream {
++    forwarder: tokio::task::AbortHandle,
++    opened: Instant,
++    /// Opened without registering first.
++    resumed: bool,
++    /// Whether any update has arrived on this stream.
++    delivered: bool,
++}
++
++/// An update received on the map stream of attempt `epoch`.
++struct MapUpdate {
++    epoch: u64,
++    update: Arc<StateUpdate>,
+ }
+ 
+ /// The response to [`AuthUrl`]: what the state of control server auth is.
+@@ -119,13 +188,23 @@ pub enum ControlRunnerError {
+ }
+ 
+ #[derive(Clone)]
+-struct AuthRequired(url::Url);
++struct AuthRequired {
++    epoch: u64,
++    url: url::Url,
++}
+ 
+ struct RegisterResult {
+     epoch: u64,
+     result: Result<HttpConn, RegistrationError>,
+ }
+ 
++/// Outcome of the map request started by [`ControlRunner::open_map_stream`].
++struct MapOpened {
++    epoch: u64,
++    conn: HttpConn,
++    resumed: bool,
++    result: Result<Box<dyn AsyncRead + Send + Unpin>, MapStreamError>,
++}
+ 
+ /// Close the control connection: abort the netmap stream and drop the HTTP/2 client so the
+ /// control server marks this node offline, while keeping the actor (and runtime) alive.
+@@ -136,16 +215,13 @@ impl kameo::message::Message<GoOffline> for ControlRunner {
+ 
+     async fn handle(&mut self, _: GoOffline, _ctx: &mut Context<Self, Self::Reply>) {
+         self.online_epoch = self.online_epoch.wrapping_add(1);
+-        self.initial_map = None;
+         self.online_retry = 0;
+-        if let Some(handle) = self.map_stream.take() {
+-            handle.abort();
+-        }
+-        // Abort the netmap stream so control stops pushing updates for this node (offline), but
++        // Drop the netmap stream so control stops pushing updates for this node (offline), but
+         // keep the underlying HTTP/2 connection idle so reconnecting does not pay for a full
+         // TLS + Noise dial again.
+-        if let RegState::Registered(conn) = &self.state {
+-            self.idle_conn = Some(conn.clone());
++        self.close_map_stream();
++        for request in self.pending_initial_map.drain(..) {
++            request.send(None);
+         }
+         self.state = RegState::NotRegistered {
+             pending_auth_requests: Default::default(),
+@@ -154,10 +230,10 @@ impl kameo::message::Message<GoOffline> for ControlRunner {
+     }
+ }
+ 
+-/// Re-open the control connection and register again after [`GoOffline`].
++/// Go back online after [`GoOffline`].
+ pub struct GoOnline;
+ 
+-/// Result of the detached redial task started by [`GoOnline`].
++/// Result of the detached redial task started by [`ControlRunner::begin_redial`].
+ struct GoOnlineDialed {
+     epoch: u64,
+     result: Result<HttpConn, String>,
+@@ -170,33 +246,31 @@ impl kameo::message::Message<GoOnline> for ControlRunner {
+         if self.registration_started {
+             return;
+         }
++        self.registration_started = true;
+         self.online_retry = 0;
+-        let epoch = self.online_epoch;
+-        if let Some(conn) = self.idle_conn.take() {
+-            // Re-register over the kept HTTP/2 connection: no TLS/Noise redial needed.
+-            self.registration_started = true;
+-            spawn_register_task(&ctx.actor_ref(), conn, self.params.clone(), epoch).await;
+-            return;
++        match self.conn.clone() {
++            // Reuse the kept HTTP/2 connection: no TLS/Noise redial needed.
++            Some(conn) => self.start_session(ctx, conn, REUSED_CONN_TIMEOUT).await,
++            None => self.begin_redial(ctx, Duration::ZERO),
+         }
+-        self.begin_redial(ctx);
+     }
+ }
+ 
+ impl ControlRunner {
+-    /// Dial a fresh control connection off the actor mailbox and report back via
++    /// Dial a fresh control connection off the actor mailbox after `delay` and report back via
+     /// [`GoOnlineDialed`].
+-    fn begin_redial(&mut self, ctx: &mut Context<ControlRunner, ()>) {
+-        self.registration_started = true;
++    fn begin_redial(&mut self, ctx: &mut Context<ControlRunner, ()>, delay: Duration) {
+         let epoch = self.online_epoch;
+         let params = self.params.clone();
+         let url = self.params.config.server_url.clone();
+         let aref = ctx.actor_ref().downgrade();
+         tokio::spawn(async move {
++            tokio::time::sleep(delay).await;
+             let mut last_err = String::new();
+             for attempt in 0..3u32 {
+                 let mut dialer = ControlDialer::default();
+                 let res = tokio::time::timeout(
+-                    std::time::Duration::from_secs(5),
++                    Duration::from_secs(5),
+                     dialer.full_connect_next(&url, &params.env.keys.machine_keys),
+                 )
+                 .await;
+@@ -210,13 +284,109 @@ impl ControlRunner {
+                     Ok(Err(err)) => last_err = format!("{err:?}"),
+                     Err(_) => last_err = "dial timeout".to_string(),
+                 }
+-                tokio::time::sleep(std::time::Duration::from_millis(300u64 << attempt)).await;
++                tokio::time::sleep(Duration::from_millis(300u64 << attempt)).await;
+             }
+             if let Some(aref) = aref.upgrade() {
+                 drop(aref.tell(GoOnlineDialed { epoch, result: Err(last_err) }).await);
+             }
+         });
+     }
++
++    /// Bring the node online over `conn`, registering only if control needs it.
++    async fn start_session(
++        &mut self,
++        ctx: &mut Context<ControlRunner, ()>,
++        conn: HttpConn,
++        open_timeout: Duration,
++    ) {
++        self.conn = Some(conn.clone());
++        if self.skip_register && !node_key_expired(self.self_node.as_ref()) {
++            self.open_map_stream(ctx, conn, true, open_timeout);
++        } else {
++            let params = self.params.clone();
++            spawn_register_task(ctx.actor_ref(), conn, params, self.online_epoch).await;
++        }
++    }
++
++    /// Request a map stream off the actor mailbox and report back via [`MapOpened`].
++    fn open_map_stream(
++        &mut self,
++        ctx: &mut Context<ControlRunner, ()>,
++        conn: HttpConn,
++        resumed: bool,
++        timeout: Duration,
++    ) {
++        self.update_pending = false;
++        let epoch = self.online_epoch;
++        let params = self.params.clone();
++        let endpoints = self.endpoints.clone();
++        let aref = ctx.actor_ref().downgrade();
++        let task = tokio::spawn(async move {
++            let url = params.config.server_url.join("machine/map").unwrap();
++            let open = with_map_request(&params, &endpoints, true, async |req| {
++                send_map_request(req, &url, &conn).await
++            });
++            let result = match tokio::time::timeout(timeout, open).await {
++                Ok(Ok(reader)) => Ok(Box::new(reader) as _),
++                Ok(Err(e)) => Err(e),
++                Err(_) => Err(MapStreamError::NetworkError),
++            };
++            if let Some(aref) = aref.upgrade() {
++                let opened = MapOpened { epoch, conn, resumed, result };
++                drop(aref.tell(opened).await);
++            }
++        });
++        self.opening = Some(task.abort_handle());
++    }
++
++    fn close_map_stream(&mut self) {
++        self.initial_map = None;
++        if let Some(opening) = self.opening.take() {
++            opening.abort();
++        }
++        if let Some(stream) = self.map_stream.take() {
++            stream.forwarder.abort();
++        }
++    }
++
++    /// Abandon the current attempt to be online so that another can start. Whoever is waiting to
++    /// learn the authorization state keeps waiting for the next attempt.
++    fn abandon_session(&mut self) {
++        self.online_epoch = self.online_epoch.wrapping_add(1);
++        self.close_map_stream();
++        if !matches!(self.state, RegState::NotRegistered { .. }) {
++            self.state = RegState::NotRegistered {
++                pending_auth_requests: Default::default(),
++            };
++        }
++    }
++
++    /// The control connection or its map stream was lost while the node should be online: dial a
++    /// new one, pausing longer after each consecutive failure.
++    fn recover(&mut self, ctx: &mut Context<ControlRunner, ()>) {
++        if let Some(stream) = &self.map_stream {
++            if stream.opened.elapsed() >= STABLE_STREAM {
++                self.online_retry = 0;
++            }
++            if stream.resumed && !stream.delivered {
++                self.skip_register = false;
++            }
++        }
++        self.abandon_session();
++        self.conn = None;
++        let delay = recovery_delay(self.online_retry);
++        self.online_retry = self.online_retry.saturating_add(1);
++        tracing::warn!(?delay, "control connection lost, reconnecting");
++        self.begin_redial(ctx, delay);
++    }
++
++    /// Control does not accept this node as registered (anymore): register over the same
++    /// connection.
++    async fn register_again(&mut self, ctx: &mut Context<ControlRunner, ()>, conn: HttpConn) {
++        self.abandon_session();
++        self.skip_register = false;
++        self.start_session(ctx, conn, OPEN_TIMEOUT).await;
++    }
+ }
+ 
+ impl kameo::message::Message<GoOnlineDialed> for ControlRunner {
+@@ -227,12 +397,17 @@ impl kameo::message::Message<GoOnlineDialed> for ControlRunner {
+             return;
+         }
+         match msg.result {
+-            Ok(conn) => {
+-                spawn_register_task(&ctx.actor_ref(), conn, self.params.clone(), msg.epoch).await
+-            }
++            Ok(conn) => self.start_session(ctx, conn, OPEN_TIMEOUT).await,
+             Err(err) => {
+-                self.registration_started = false;
+                 tracing::error!(error = %err, "failed to redial control server");
++                if self.registered_once {
++                    self.recover(ctx);
++                    return;
++                }
++                self.registration_started = false;
++                for request in self.pending_initial_map.drain(..) {
++                    request.send(None);
++                }
+             }
+         }
+     }
+@@ -278,7 +453,7 @@ async fn spawn_register_task(
+                             return;
+                         };
+ 
+-                        if let Err(e) = aref.tell(AuthRequired(u)).await {
++                        if let Err(e) = aref.tell(AuthRequired { epoch, url: u }).await {
+                             tracing::error!(error = %e, "failed to tell control runner required auth");
+                         }
+ 
+@@ -324,14 +499,9 @@ impl kameo::Actor for ControlRunner {
+             .await?;
+ 
+         let defer_registration = params.config.defer_registration;
+-        let mut registration_started = true;
+-        let mut idle_conn = None;
+-        if defer_registration {
+-            // Keep the dialed control connection idle without registering, so the node stays
+-            // offline until GoOnline re-registers over this same connection.
+-            registration_started = false;
+-            idle_conn = Some(client);
+-        } else {
++        // When deferred, keep the dialed control connection idle without registering, so the node
++        // stays offline until GoOnline registers over this same connection.
++        if !defer_registration {
+             spawn_register_task(&slf, client.clone(), params.clone(), 0).await;
+         }
+ 
+@@ -355,12 +525,17 @@ impl kameo::Actor for ControlRunner {
+             self_node: None,
+             self_profile: None,
+             pending_node_requests: Default::default(),
+-            registration_started,
++            registration_started: !defer_registration,
+             online_epoch: 0,
++            registered_once: false,
++            skip_register: false,
+             initial_map: None,
+-            idle_conn,
++            pending_initial_map: Default::default(),
++            conn: Some(client),
+             online_retry: 0,
++            opening: None,
+             map_stream: None,
++            update_pending: false,
+         })
+     }
+ }
+@@ -443,18 +618,31 @@ impl ControlRunner {
+         deleg
+     }
+ 
+-    /// Hand off once, without blocking the actor while the stream starts.
++    /// Hand off once. While the stream is still being opened (or reopened), the reply is held back
++    /// without blocking the actor.
+     #[message(ctx)]
+     pub fn take_initial_map(
+         &mut self,
+         ctx: &mut Context<Self, DelegatedReply<Option<InitialMap>>>,
+     ) -> DelegatedReply<Option<InitialMap>> {
+-        ctx.reply(self.initial_map.take())
++        if !self.registration_started || self.map_stream.is_some() {
++            return ctx.reply(self.initial_map.take());
++        }
++
++        let (deleg, replier) = ctx.reply_sender();
++        if let Some(replier) = replier {
++            self.pending_initial_map.push(replier);
++        }
++
++        deleg
+     }
+ 
+     /// Actively request a fresh netmap to pick up admin-side changes (e.g. device rename).
++    ///
++    /// The request runs off the actor mailbox: a slow answer must not hold up the netmap updates
++    /// the data plane is waiting for.
+     #[message(ctx)]
+-    pub async fn refresh_netmap(
++    pub fn refresh_netmap(
+         &mut self,
+         ctx: &mut Context<Self, DelegatedReply<Option<StateUpdate>>>,
+     ) -> DelegatedReply<Option<StateUpdate>> {
+@@ -462,32 +650,46 @@ impl ControlRunner {
+             return ctx.reply(None);
+         };
+         let conn = conn.clone();
+-        let url = self.params.config.server_url.join("machine/map").unwrap();
+-        let cache_path = self.params.config.netmap_cache_path.clone();
+-        let res = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+-            let reader = self
+-                .with_map_request(false, async |mut req| {
++        let params = self.params.clone();
++        let endpoints = self.endpoints.clone();
++        // Until the first update says otherwise, a session opened without registering may turn out
++        // to need a new registration.
++        let unverified = self
++            .map_stream
++            .as_ref()
++            .is_some_and(|stream| stream.resumed && !stream.delivered);
++        let aref = ctx.actor_ref().downgrade();
++        let (deleg, replier) = ctx.reply_sender();
++        let Some(replier) = replier else {
++            return deleg;
++        };
++        tokio::spawn(async move {
++            let url = params.config.server_url.join("machine/map").unwrap();
++            let cache_path = params.config.netmap_cache_path.clone();
++            let updated = tokio::time::timeout(Duration::from_secs(6), async {
++                let reader = with_map_request(&params, &endpoints, false, async |mut req| {
+                     // An endpoint update omits peers by default. This request needs a full snapshot.
+                     req.omit_peers = false;
+                     send_map_request(req, &url, &conn).await
+                 })
+                 .await
+                 .ok()?;
+-            let mut stream = Box::pin(map_stream_cached(reader, cache_path));
+-            match tokio::time::timeout(std::time::Duration::from_secs(6), stream.next()).await {
+-                Ok(Some(update)) => Some(update),
+-                _ => None,
++                let mut stream = Box::pin(map_stream_cached(reader, cache_path));
++                stream.next().await
++            })
++            .await
++            .ok()
++            .flatten()
++            .filter(|update| !(unverified && node_key_expired(update.node.as_ref())));
++            if let Some(node) = updated.as_ref().and_then(|update| update.node.as_ref())
++                && let Some(aref) = aref.upgrade()
++            {
++                drop(aref.tell(SelfNodeRefreshed(node.clone())).await);
+             }
+-        })
+-        .await;
+-        let updated = match res {
+-            Ok(updated) => updated,
+-            Err(_) => None,
+-        };
+-        if let Some(node) = updated.as_ref().and_then(|update| update.node.as_ref()) {
+-            self.self_node = Some(node.clone());
+-        }
+-        ctx.reply(updated)
++            replier.send(updated);
++        });
++
++        deleg
+     }
+ 
+     /// Wait for a report of whether interactive auth is needed, and if so, what the URL is.
+@@ -516,93 +718,99 @@ impl ControlRunner {
+     }
+ }
+ 
+-impl ControlRunner {
+-    /// Call `f` with a map request built from the current control actor state.
+-    ///
+-    /// `stream` dictates whether the request is built for a streaming netmap response or as a
+-    /// request to update to this node's fields in control.
+-    ///
+-    /// This takes a closure rather than returning the built request for lifetime reasons.
+-    async fn with_map_request<T>(
+-        &self,
+-        stream: bool,
+-        f: impl AsyncFnOnce(ts_control::MapRequest) -> T,
+-    ) -> T {
+-        let mut mrb = ts_control::MapRequestBuilder::new(&self.params.env.keys);
+-
+-        mrb = if stream {
+-            mrb.as_stream()
+-        } else {
+-            mrb.as_request()
+-        };
++/// Call `f` with a map request built from the current control actor state.
++///
++/// `stream` dictates whether the request is built for a streaming netmap response or as a
++/// request to update to this node's fields in control.
++///
++/// This takes a closure rather than returning the built request for lifetime reasons.
++async fn with_map_request<T>(
++    params: &Params,
++    endpoints: &[Endpoint],
++    stream: bool,
++    f: impl AsyncFnOnce(ts_control::MapRequest) -> T,
++) -> T {
++    let mut mrb = ts_control::MapRequestBuilder::new(&params.env.keys);
++
++    mrb = if stream {
++        mrb.as_stream()
++    } else {
++        mrb.as_request()
++    };
+ 
+-        mrb = mrb.endpoints(self.endpoints.clone());
++    mrb = mrb.endpoints(endpoints.to_vec());
+ 
+-        if let Some(hostname) = self.params.config.hostname.as_deref() {
+-            mrb = mrb.hostname(hostname);
+-        }
++    if let Some(hostname) = params.config.hostname.as_deref() {
++        mrb = mrb.hostname(hostname);
++    }
+ 
+-        let store = self.params.env.kv_store();
+-        if let Some(id) = derp_latency::preferred_region(store, KV_OWNER) {
+-            mrb = mrb.preferred_derp(id);
+-        }
++    let store = params.env.kv_store();
++    if let Some(id) = derp_latency::preferred_region(store, KV_OWNER) {
++        mrb = mrb.preferred_derp(id);
++    }
+ 
+-        if !store.DerpLatency.is_empty() {
+-            mrb = store.DerpLatency.with_iter(KV_OWNER, |latencies| {
+-                mrb.derp_latencies(
+-                    latencies.map(|(id, latency)| (ts_netcheck::latency_map_key(*id), *latency)),
+-                )
+-            });
+-        }
++    if !store.DerpLatency.is_empty() {
++        mrb = store.DerpLatency.with_iter(KV_OWNER, |latencies| {
++            mrb.derp_latencies(
++                latencies.map(|(id, latency)| (ts_netcheck::latency_map_key(*id), *latency)),
++            )
++        });
++    }
+ 
+-        let client_name = self.params.config.format_client_name();
++    let client_name = params.config.format_client_name();
+ 
+-        let mut request = mrb.build();
+-        let host_info = request.host_info.get_or_insert_default();
+-        host_info.app = &client_name;
+-        host_info.ipn_version = ts_control::PKG_VERSION;
++    let mut request = mrb.build();
++    let host_info = request.host_info.get_or_insert_default();
++    host_info.app = &client_name;
++    host_info.ipn_version = ts_control::PKG_VERSION;
+ 
+-        f(request).await
+-    }
++    f(request).await
++}
+ 
+-    async fn update_map_request(&self) {
+-        let RegState::Registered(conn) = &self.state else {
+-            tracing::debug!("attempt to update map request while not registered");
++impl ControlRunner {
++    async fn update_map_request(&mut self) {
++        let (RegState::Registered(conn), Some(_)) = (&self.state, &self.map_stream) else {
++            tracing::debug!("no map stream open, holding back map request update");
++            self.update_pending = true;
+             return;
+         };
+ 
+-        self.with_map_request(false, async |req| {
+-            send_map_request(
+-                req,
+-                &self.params.config.server_url.join("machine/map").unwrap(),
+-                conn,
+-            )
+-            .await
+-        })
+-        .await
+-        .unwrap();
++        let url = self.params.config.server_url.join("machine/map").unwrap();
++        let update = with_map_request(&self.params, &self.endpoints, false, async |req| {
++            send_map_request(req, &url, conn).await
++        });
++        // The map stream tells whether the connection is lost, a failed update alone does not.
++        match tokio::time::timeout(UPDATE_TIMEOUT, update).await {
++            Ok(Ok(_)) => {}
++            Ok(Err(e)) => tracing::warn!(error = %e, "updating map request"),
++            Err(_) => tracing::warn!("timed out updating map request"),
++        }
+     }
+ }
+ 
+-impl Message<AuthRequired> for ControlRunner {
++struct SelfNodeRefreshed(Node);
++
++impl Message<SelfNodeRefreshed> for ControlRunner {
+     type Reply = ();
+ 
+     async fn handle(
+         &mut self,
+-        AuthRequired(auth_url): AuthRequired,
++        SelfNodeRefreshed(node): SelfNodeRefreshed,
+         _ctx: &mut Context<Self, Self::Reply>,
+     ) {
+-        let RegState::NotRegistered {
+-            pending_auth_requests,
+-        } = core::mem::replace(&mut self.state, RegState::AuthRequired(auth_url.clone()))
+-        else {
+-            tracing::warn!("got duplicate authrequired message");
+-            return;
+-        };
++        self.self_node = Some(node);
++    }
++}
+ 
+-        for req in pending_auth_requests.into_iter() {
+-            req.send(AuthResponse::InteractiveAuthRequired(auth_url.clone()));
++impl Message<AuthRequired> for ControlRunner {
++    type Reply = ();
++
++    async fn handle(&mut self, msg: AuthRequired, _ctx: &mut Context<Self, Self::Reply>) {
++        if msg.epoch != self.online_epoch {
++            return;
+         }
++        let required = AuthResponse::InteractiveAuthRequired(msg.url.clone());
++        self.state.update(RegState::AuthRequired(msg.url), required);
+     }
+ }
+ 
+@@ -630,12 +838,16 @@ impl Message<RegisterResult> for ControlRunner {
+             }
+             Err(e) => {
+                 tracing::error!(error = %e, "unable to register with control server");
++                if self.registered_once {
++                    self.recover(ctx);
++                    return;
++                }
+                 // A reused idle connection may have been closed by the server: retry with a
+                 // fresh dial a couple of times before giving up on this actor.
+-                self.idle_conn = None;
++                self.conn = None;
+                 if self.online_retry < 2 {
+                     self.online_retry += 1;
+-                    self.begin_redial(ctx);
++                    self.begin_redial(ctx, Duration::ZERO);
+                 } else {
+                     self.registration_started = false;
+                     ctx.stop();
+@@ -643,40 +855,79 @@ impl Message<RegisterResult> for ControlRunner {
+                 return;
+             }
+         };
+-        self.online_retry = 0;
++        self.registered_once = true;
++        self.skip_register = true;
+         // The auth key is only needed until the node is registered/holds node keys; drop it so
+         // later reconnects do not resend a (possibly one-off) key.
+         self.params.auth_key = None;
+ 
+         self.state
+             .update(RegState::Registered(conn.clone()), AuthResponse::Authorized);
++        self.open_map_stream(ctx, conn, false, OPEN_TIMEOUT);
++    }
++}
+ 
+-        let reader = self
+-            .with_map_request(true, async |req| {
+-                let map_url = self.params.config.server_url.join("machine/map").unwrap();
++impl Message<MapOpened> for ControlRunner {
++    type Reply = ();
+ 
+-                send_map_request(req, &map_url, &conn).await
+-            })
+-            .await
+-            .unwrap();
++    async fn handle(&mut self, msg: MapOpened, ctx: &mut Context<Self, Self::Reply>) {
++        let MapOpened { epoch, conn, resumed, result } = msg;
++        if epoch != self.online_epoch {
++            return;
++        }
++        self.opening = None;
++
++        let reader = match result {
++            Ok(reader) => reader,
++            Err(MapStreamError::Rejected) if resumed => {
++                self.register_again(ctx, conn).await;
++                return;
++            }
++            Err(e) => {
++                tracing::error!(error = %e, "opening map stream");
++                self.recover(ctx);
++                return;
++            }
++        };
++
++        self.state
++            .update(RegState::Registered(conn), AuthResponse::Authorized);
+ 
+         let (tx, rx) = tokio::sync::oneshot::channel();
+-        self.initial_map = Some(rx);
+         let mut first = Some(tx);
+-        let stream = map_stream_cached(
+-            reader,
+-            self.params.config.netmap_cache_path.clone(),
+-        )
+-        .map(move |update| {
+-            let update = Arc::new(update);
+-            if let Some(tx) = first.take() {
+-                drop(tx.send((std::time::Instant::now(), update.clone())));
+-            }
+-            update
++        let stream = map_stream_cached(reader, self.params.config.netmap_cache_path.clone()).map(
++            move |update| {
++                let update = Arc::new(update);
++                // Not proof of being connected if this node is about to register again.
++                if let Some(tx) = first.take()
++                    && !(resumed && node_key_expired(update.node.as_ref()))
++                {
++                    drop(tx.send((Instant::now(), update.clone())));
++                }
++                MapUpdate { epoch, update }
++            },
++        );
++        let handle = ctx.actor_ref().attach_stream(stream.boxed(), (), epoch);
++        self.map_stream = Some(MapStream {
++            forwarder: handle.abort_handle(),
++            opened: Instant::now(),
++            resumed,
++            delivered: false,
+         });
+ 
+-        let handle = ctx.actor_ref().attach_stream(stream.boxed(), (), ());
+-        self.map_stream = Some(handle.abort_handle());
++        // Earlier requests were abandoned by their senders: only the latest can still be waiting.
++        match self.pending_initial_map.pop() {
++            Some(request) => request.send(Some(rx)),
++            None => self.initial_map = Some(rx),
++        }
++        for request in self.pending_initial_map.drain(..) {
++            request.send(None);
++        }
++
++        if self.update_pending {
++            self.update_pending = false;
++            self.update_map_request().await;
++        }
+     }
+ }
+ 
+@@ -687,12 +938,12 @@ enum PendingNodeRequest {
+     SelfProfile(ReplySender<Option<ts_control::SelfProfile>>),
+ }
+ 
+-impl Message<StreamMessage<Arc<StateUpdate>, (), ()>> for ControlRunner {
++impl Message<StreamMessage<MapUpdate, (), u64>> for ControlRunner {
+     type Reply = ();
+ 
+     async fn handle(
+         &mut self,
+-        msg: StreamMessage<Arc<StateUpdate>, (), ()>,
++        msg: StreamMessage<MapUpdate, (), u64>,
+         ctx: &mut Context<Self, Self::Reply>,
+     ) {
+         let msg = match msg {
+@@ -701,19 +952,35 @@ impl Message<StreamMessage<Arc<StateUpdate>, (), ()>> for ControlRunner {
+                 return;
+             }
+ 
+-            StreamMessage::Next(msg) => msg,
++            StreamMessage::Next(MapUpdate { epoch, update }) => {
++                if epoch != self.online_epoch {
++                    return;
++                }
++                update
++            }
+ 
+-            StreamMessage::Finished(_) => {
+-                // While offline the map stream is intentionally aborted; only a stream ending
+-                // while still registered is fatal.
+-                if matches!(self.state, RegState::Registered(..)) {
++            StreamMessage::Finished(epoch) => {
++                if epoch == self.online_epoch {
+                     tracing::error!("state update stream terminated");
+-                    ctx.stop();
++                    self.recover(ctx);
+                 }
+                 return;
+             }
+         };
+ 
++        if let Some(stream) = &mut self.map_stream {
++            let first = !core::mem::replace(&mut stream.delivered, true);
++            if first
++                && stream.resumed
++                && node_key_expired(msg.node.as_ref())
++                && let Some(conn) = self.conn.clone()
++            {
++                tracing::warn!("node key expired while offline, registering again");
++                self.register_again(ctx, conn).await;
++                return;
++            }
++        }
++
+         if let RegState::Registered(conn) = &self.state {
+             let _ = handle_ping(&msg, &self.params.config.server_url, conn).await;
+         }
+diff --git a/crates/ts_runtime/src/multiderp/uniderp.rs b/crates/ts_runtime/src/multiderp/uniderp.rs
+index e0f8af3..5d329b1 100644
+--- a/crates/ts_runtime/src/multiderp/uniderp.rs
++++ b/crates/ts_runtime/src/multiderp/uniderp.rs
+@@ -15,11 +15,11 @@ use ts_control::DerpRegion;
+ use ts_dataplane::async_tokio::{FromUnderlay, Rx, ToUnderlay, Tx};
+ use ts_derp::RegionId;
+ use ts_keys::NodeKeyPair;
+-use ts_packet::PacketMut;
+ use ts_transport::{BatchRecvIter, DynEndpoint, UnderlayTransport, UnderlayTransportId};
+ 
+ use crate::{
+     Task,
++    control_runner::{self, recovery_delay},
+     dataplane::{DataplaneActor, NewUnderlayTransport},
+     derp_latency,
+     env::Env,
+@@ -68,9 +68,16 @@ impl Uniderp {
+     }
+ }
+ 
++/// Run the client until the dataplane or the owning [`Uniderp`] is gone.
++///
++/// The task link doesn't cover an owner that stops normally: without this, the client would keep
++/// reconnecting for a runtime that has shut down, competing with its successor for the node key.
+ async fn start_runner(mut runner: Runner) {
+-    if let Err(e) = runner.run().await {
+-        tracing::error!(error = %e, region_id = %runner.region_id, "running derp client");
++    let mut owner = runner.home_derp_rx.clone();
++
++    tokio::select! {
++        _ = runner.run() => {},
++        _ = async { while owner.changed().await.is_ok() {} } => {},
+     }
+ }
+ 
+@@ -221,18 +228,57 @@ struct Runner {
+ 
+ impl Runner {
+     const INACTIVITY_TIMEOUT: Duration = Duration::from_secs(10);
++    const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
++    /// A connection that lasted this long was healthy: reconnect without a pause once it is lost.
++    const STABLE_CONNECTION: Duration = Duration::from_secs(30);
+ 
+     #[tracing::instrument(skip_all, fields(region_id = %self.region_id))]
+-    async fn run(&mut self) -> Result<(), ts_derp::Error> {
+-        loop {
+-            let pending = self.wait_for_activity().await;
+-            let transport = self.connect(pending).await?;
+-            self.run_transport(transport).await?;
++    async fn run(&mut self) {
++        let mut failures = 0u8;
++
++        while let Some(pending) = self.wait_for_activity().await {
++            let started = Instant::now();
++
++            let Err(e) = self.serve(pending).await else {
++                failures = 0;
++                continue;
++            };
++
++            if started.elapsed() >= Self::STABLE_CONNECTION {
++                failures = 0;
++            }
++            let delay = recovery_delay(failures);
++            failures = failures.saturating_add(1);
++
++            tracing::warn!(error = %e, ?delay, "derp connection lost, reconnecting");
++            self.drop_packets_for(delay).await;
+         }
+     }
+ 
++    async fn serve(&mut self, pending: Vec<ToUnderlay>) -> Result<(), ts_derp::Error> {
++        let transport = tokio::time::timeout(Self::CONNECT_TIMEOUT, self.connect(pending))
++            .await
++            .map_err(std::io::Error::from)??;
++
++        self.run_transport(transport).await
++    }
++
++    /// Wait between connection attempts. Packets for the region are lost meanwhile, like on any
++    /// other broken link, instead of piling up.
++    async fn drop_packets_for(&mut self, delay: Duration) {
++        let mut from_dataplane = self.from_dataplane.lock().await;
++
++        let _elapsed = tokio::time::timeout(delay, async {
++            while from_dataplane.recv().await.is_some() {}
++        })
++        .await;
++    }
++
++    /// Wait until there is a reason to be connected, returning the packets to send first.
++    ///
++    /// Returns `None` once the dataplane is gone.
+     #[tracing::instrument(skip_all, level = "trace")]
+-    async fn wait_for_activity(&mut self) -> Option<(DynEndpoint, Vec<PacketMut>)> {
++    async fn wait_for_activity(&mut self) -> Option<Vec<ToUnderlay>> {
+         tracing::trace!("waiting for packet activity or for this to become home derp");
+ 
+         let mut from_dataplane = self.from_dataplane.lock().await;
+@@ -245,26 +291,26 @@ impl Runner {
+ 
+                 from_net = from_dataplane.recv() => {
+                     tracing::trace!("received packet to send");
+-                    return from_net;
++                    return from_net.map(|packets| vec![packets]);
+                 }
+             }
+         }
+ 
+-        None
++        (!from_dataplane.is_closed()).then(Vec::new)
+     }
+ 
+     #[tracing::instrument(skip_all, level = "trace")]
+     async fn connect(
+         &self,
+-        pending: Option<(DynEndpoint, Vec<PacketMut>)>,
++        pending: Vec<ToUnderlay>,
+     ) -> Result<impl UnderlayTransport<Error = ts_derp::Error> + 'static, ts_derp::Error> {
+         tracing::trace!("establishing derp connection");
+ 
+         let transport = ts_derp::DefaultClient::connect(&self.region.servers, &self.keys).await?;
+ 
+-        if let Some((info, pending)) = pending {
++        if !pending.is_empty() {
+             tracing::trace!("sending queued packet");
+-            transport.send([(info, pending)]).await?;
++            transport.send(pending).await?;
+         }
+ 
+         Ok(transport)
+@@ -335,3 +381,231 @@ async fn option_timeout(duration: Option<Instant>) {
+         None => core::future::pending().await,
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use std::{
++        net::Ipv4Addr,
++        sync::atomic::{AtomicUsize, Ordering::SeqCst},
++    };
++
++    use tokio::{net::TcpListener, sync::mpsc};
++    use ts_derp::{IpUsage, RegionInfo, ServerConnInfo};
++
++    use super::*;
++
++    const LIMIT: Duration = Duration::from_secs(5);
++
++    fn region_id() -> RegionId {
++        RegionId(1.try_into().unwrap())
++    }
++
++    fn derp_region(port: u16) -> DerpRegion {
++        DerpRegion {
++            info: RegionInfo {
++                name: "test".to_owned(),
++                code: "test".to_owned(),
++                no_measure_no_home: false,
++            },
++            servers: vec![ServerConnInfo {
++                hostname: "127.0.0.1".to_owned(),
++                ipv4: IpUsage::FixedAddr(Ipv4Addr::LOCALHOST),
++                ipv6: IpUsage::Disable,
++                https_port: port,
++                ..ServerConnInfo::default_from_url(&"https://127.0.0.1".parse().unwrap()).unwrap()
++            }],
++        }
++    }
++
++    struct Region {
++        connections: Arc<AtomicUsize>,
++        home: watch::Sender<bool>,
++        packets: Tx<ToUnderlay>,
++        _received: Rx<FromUnderlay>,
++        task: tokio::task::JoinHandle<()>,
++    }
++
++    impl Region {
++        /// Run a derp client against `port`.
++        fn start(port: u16, home: bool, connections: Arc<AtomicUsize>) -> Self {
++            let (home, home_derp_rx) = watch::channel(home);
++            let (packets, from_dataplane) = mpsc::unbounded_channel();
++            let (to_dataplane, received) = mpsc::unbounded_channel();
++            let runner = Runner {
++                region_id: region_id(),
++                region: derp_region(port),
++                transport_id: 1.into(),
++                home_derp_rx,
++                to_dataplane,
++                from_dataplane: Arc::new(Mutex::new(from_dataplane)),
++                keys: NodeKeyPair::random(),
++            };
++            Self {
++                connections,
++                home,
++                packets,
++                _received: received,
++                task: tokio::spawn(start_runner(runner)),
++            }
++        }
++
++        fn send_packet(&self) {
++            let peer = NodeKeyPair::random().public;
++            self.packets.send((DynEndpoint::derp(peer), vec![])).unwrap();
++        }
++
++        async fn wait_connections(&self, count: usize) {
++            let reached = async {
++                while self.connections.load(SeqCst) < count {
++                    tokio::time::sleep(Duration::from_millis(5)).await;
++                }
++            };
++            if tokio::time::timeout(LIMIT, reached).await.is_err() {
++                let seen = self.connections.load(SeqCst);
++                panic!("expected {count} connections, got {seen}");
++            }
++        }
++    }
++
++    /// Accept connections, dropping each one immediately.
++    fn drop_connections(listener: TcpListener, count: Arc<AtomicUsize>) {
++        tokio::spawn(async move {
++            while listener.accept().await.is_ok() {
++                count.fetch_add(1, SeqCst);
++            }
++        });
++    }
++
++    async fn lossy_region(home: bool) -> Region {
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
++        let port = listener.local_addr().unwrap().port();
++        let count = Arc::new(AtomicUsize::new(0));
++        drop_connections(listener, count.clone());
++        Region::start(port, home, count)
++    }
++
++    /// The home region receives packets from peers, so it can't wait for one to be sent.
++    #[tokio::test]
++    async fn lost_home_region_is_reconnected() {
++        lossy_region(true).await.wait_connections(3).await;
++    }
++
++    #[tokio::test]
++    async fn lost_region_is_reconnected_for_next_packet() {
++        let region = lossy_region(false).await;
++        region.send_packet();
++        region.wait_connections(1).await;
++        tokio::time::sleep(Duration::from_millis(100)).await;
++        assert_eq!(region.connections.load(SeqCst), 1, "nothing to send");
++
++        region.send_packet();
++        region.wait_connections(2).await;
++    }
++
++    #[tokio::test]
++    async fn unreachable_home_region_is_retried() {
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        drop(listener);
++        let count = Arc::new(AtomicUsize::new(0));
++        let region = Region::start(addr.port(), true, count.clone());
++        tokio::time::sleep(Duration::from_millis(100)).await;
++
++        drop_connections(TcpListener::bind(addr).await.unwrap(), count);
++        region.wait_connections(1).await;
++    }
++
++    /// A server that accepts the connection but never answers must not block the region forever.
++    #[tokio::test(start_paused = true)]
++    async fn unresponsive_home_region_is_retried() {
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
++        let region = Region::start(listener.local_addr().unwrap().port(), true, Arc::default());
++        let mut open = Vec::new();
++        for _ in 0..2 {
++            let accepted = tokio::time::timeout(Runner::CONNECT_TIMEOUT * 3, listener.accept()).await;
++            open.push(accepted.expect("no new connection").unwrap());
++        }
++        drop(region);
++    }
++
++    /// The part of the runtime that owns derp connections.
++    struct Relays;
++
++    impl kameo::Actor for Relays {
++        type Args = Env;
++        type Error = crate::Error;
++
++        async fn on_start(env: Env, slf: ActorRef<Self>) -> Result<Self, Self::Error> {
++            env.bus.link(&slf).await;
++            env.scheduler.link(&slf).await;
++            env.registry.link(&slf).await;
++            DataplaneActor::supervise(&slf, env.clone()).spawn().await;
++            Multiderp::supervise(&slf, env.clone()).spawn().await;
++            Ok(Self)
++        }
++    }
++
++    /// Start the relay actors with one home region that drops every connection.
++    async fn relays() -> (ActorRef<Relays>, Env, Arc<AtomicUsize>) {
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
++        let region = derp_region(listener.local_addr().unwrap().port());
++        let count = Arc::new(AtomicUsize::new(0));
++        drop_connections(listener, count.clone());
++
++        let env = Env::new(ts_keys::NodeState::generate());
++        let relays = Relays::spawn(env.clone());
++        relays.wait_for_startup().await;
++
++        let mut txn = env.kv_store().begin_transaction(control_runner::KV_OWNER);
++        txn.DerpMap.insert(region_id(), region);
++        txn.commit().unwrap();
++        let mut txn = env.kv_store().begin_transaction(derp_latency::KV_OWNER);
++        txn.DerpLatency.insert(region_id(), 0.01);
++        txn.commit().unwrap();
++
++        let connected = async {
++            while count.load(SeqCst) == 0 {
++                tokio::time::sleep(Duration::from_millis(5)).await;
++            }
++        };
++        tokio::time::timeout(LIMIT, connected).await.expect("never connected");
++        (relays, env, count)
++    }
++
++    async fn assert_no_more_connections(count: &AtomicUsize) {
++        tokio::time::sleep(Duration::from_millis(100)).await;
++        let before = count.load(SeqCst);
++        // Longer than the pause before the next attempt.
++        tokio::time::sleep(Duration::from_millis(1500)).await;
++        assert_eq!(count.load(SeqCst), before, "still dialing");
++    }
++
++    /// A client left behind would compete with the next runtime for the same node key.
++    #[tokio::test]
++    async fn stops_with_runtime() {
++        let (relays, _env, count) = relays().await;
++        relays.stop_gracefully().await.unwrap();
++        relays.wait_for_shutdown().await;
++        assert_no_more_connections(&count).await;
++    }
++
++    #[tokio::test]
++    async fn stops_when_region_is_removed() {
++        let (_relays, env, count) = relays().await;
++        let mut txn = env.kv_store().begin_transaction(control_runner::KV_OWNER);
++        txn.DerpMap.clear();
++        txn.commit().unwrap();
++        assert_no_more_connections(&count).await;
++    }
++
++    /// The client must not keep dialing for a dataplane that has shut down.
++    #[tokio::test]
++    async fn stops_with_dataplane() {
++        for home in [true, false] {
++            let region = lossy_region(home).await;
++            let _home = region.home;
++            drop(region.packets);
++            tokio::time::timeout(LIMIT, region.task).await.expect("still running").unwrap();
++        }
++    }
++}
+diff --git a/crates/utils/ts_http_util/src/http2.rs b/crates/utils/ts_http_util/src/http2.rs
+index d2642b6..ae8c70a 100644
+--- a/crates/utils/ts_http_util/src/http2.rs
++++ b/crates/utils/ts_http_util/src/http2.rs
+@@ -13,7 +13,6 @@ use hyper::{
+ use hyper_util::rt::{TokioExecutor, tokio::WithHyperIo};
+ use tokio::{
+     io::{AsyncRead, AsyncWrite},
+-    sync::Mutex,
+     task::JoinSet,
+ };
+ 
+@@ -32,7 +31,7 @@ impl<B> Debug for Http2<B> {
+ }
+ 
+ struct Inner<B> {
+-    client: Mutex<SendRequest<B>>,
++    client: SendRequest<B>,
+     _runner: JoinSet<()>,
+ }
+ 
+@@ -43,9 +42,11 @@ where
+     B::Error: Send + Sync + 'static,
+ {
+     async fn send(&self, req: Request<B>) -> Result<Response<Incoming>, Error> {
+-        let mut client = self.inner.client.lock().await;
+-
+-        client
++        // Requests share the connection concurrently: one waiting for its response (e.g. a
++        // registration long-poll) must not hold up the others.
++        self.inner
++            .client
++            .clone()
+             .send_request(req)
+             .await
+             .inspect_err(|e| {
+@@ -82,7 +83,7 @@ where
+ 
+     Ok(Http2 {
+         inner: Arc::new(Inner {
+-            client: Mutex::new(client),
++            client,
+             _runner: tasks,
+         }),
+     })
+diff --git a/src/lib.rs b/src/lib.rs
+index 47a10ea..175a46f 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -137,7 +137,7 @@ pub use error::{Error, InternalErrorKind};
+ #[doc(inline)]
+ pub use ts_control::Node as NodeInfo;
+ #[doc(inline)]
+-pub use ts_control::{PeerUpdate, SelfProfile};
++pub use ts_control::{PeerUpdate, SelfProfile, StateUpdate};
+ #[doc(inline)]
+ pub use ts_runtime::TunBridge;
+ use ts_netstack_smoltcp::{CreateSocket, netcore::Channel};

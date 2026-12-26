@@ -215,6 +215,13 @@
     {
       "name": "switch_thumb_connecting",
       "value": "#FFC454"
-    }
+    },
+    {"name": "privacy_bg", "value": "#111214"},
+    {"name": "privacy_panel", "value": "#1D1E21"},
+    {"name": "privacy_text", "value": "#F3F4F6"},
+    {"name": "privacy_secondary", "value": "#C4C7CB"},
+    {"name": "privacy_action", "value": "#75DF9D"},
+    {"name": "privacy_on_action", "value": "#141517"},
+    {"name": "privacy_outline", "value": "#36393F"}
   ]
 }

@@ -3457,13 +3457,23 @@ dependencies = [
 
 [[package]]
 name = "ymesh-core"
-version = "0.1.0"
+version = "0.1.3"
 dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "h2",
+ "http",
  "libc",
  "serde",
  "serde_json",
  "tailscale",
  "tokio",
+ "tokio-util",
+ "ts_capabilityversion",
+ "ts_control_noise",
+ "ts_keys",
+ "ts_noise",
 ]
 
 [[package]]
