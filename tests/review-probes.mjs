@@ -1,4 +1,4 @@
-// 在项目根目录执行 node docs/review-probes.mjs。只调用项目的测试替身，不访问真实设备、网络和文件身份。
+// 在项目根目录执行 node tests/review-probes.mjs。只调用项目的测试替身，不访问真实设备、网络和文件身份。
 import {createEnv, makeSignedInEnv, bootSignedIn, connectStore, confirmStatus} from '../tests/regression/harness.mjs'
 import assert from 'node:assert/strict'
 let failed = 0, count = 0
