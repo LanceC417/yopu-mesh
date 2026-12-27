@@ -274,7 +274,8 @@ check('N20 缺地址刷新返回另一账号不得启动 VPN',async()=>{
 check('N21 登录框消失取消密钥登录，迟到授权不得触发交接',async()=>{
   const env=createEnv()
   const store=await bootSignedIn(env)
-  const login=store.signInWithAuthKey('tskey-auth-synthetic-test')
+  // Deliberately invalid outside the local test double. No provider credential is used.
+  const login=store.signInWithAuthKey('tskey-auth-<N21>')
   await env.flush()
   assert.equal(env.core.loginStarts.length,1)
   store.cancelAuthKeyLogin()
