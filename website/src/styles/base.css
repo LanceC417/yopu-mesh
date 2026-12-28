@@ -37,6 +37,17 @@
 
 /* ---------- 2. Reset & base ---------- */
 *, *::before, *::after { box-sizing: border-box; }
+:where(a[href], button, summary, [role="button"], [role="tab"], [role="switch"]) {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+@media (any-pointer: coarse) {
+  :where(a[href], button:enabled, summary, [role="button"], [role="tab"], [role="switch"]):active {
+    opacity: 0.76;
+  }
+}
+
 html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
 section[id], .concept, .design, .scope { scroll-margin-top: 76px; }
 body {
