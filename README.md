@@ -82,3 +82,5 @@ Release 构建后运行 `node scripts/check-release-contracts.mjs` 核对混淆�
 ## 许可与署名
 
 自研代码采用 [BSD-3-Clause](LICENSE)。再分发请保留版权、许可条件与免责声明。另见 [tailscale-rs 完整许可](LICENSES/tailscale-rs.txt)与[第三方声明](NOTICE)。
+
+学习、自用安装、协作 Fork 和推广原项目时可保留原标识。发布独立项目或应用时，请按许可证保留署名并注明代码来源。未经授权，不得将本项目的图标、Logo 或原创核心视觉用作自己的品牌。详见[品牌与署名说明](BRAND.md)及[视觉素材清单](ASSETS.md)。
