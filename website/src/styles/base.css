@@ -3,6 +3,7 @@
 
 /* ---------- 1. Tokens ---------- */
 :root {
+  --brand-icon-radius: 21.428571%; /* 3/14：品牌图标唯一裁切半径，子图不再裁圆角 */
   --ink: #060807;
   --ink-deep: #040605;
   --ink-elev: #0b100d;
@@ -135,7 +136,7 @@ h1, h2, h3, h4, p { margin: 0; }
 }
 .site-header__inner { display: flex; align-items: center; justify-content: space-between; gap: 24px; height: 76px; }
 .brand { display: inline-flex; align-items: center; gap: 11px; flex: none; border-radius: 10px; }
-.brand__icon { width: 36px; height: 36px; border-radius: 10px; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12); }
+.brand__icon { width: 36px; height: 36px; border-radius: var(--brand-icon-radius); }
 .brand__text { display: flex; flex-direction: column; gap: 4px; line-height: 1.1; }
 .brand__cn { font-size: 15px; font-weight: 600; letter-spacing: 0.04em; color: var(--white); }
 .brand__en { font-family: var(--font-mono); font-size: 8.5px; letter-spacing: 0.26em; color: #9aa9a0; font-weight: 500; }

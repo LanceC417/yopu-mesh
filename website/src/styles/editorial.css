@@ -201,7 +201,7 @@
 .footer__divider { height: 1px; margin: clamp(40px, 5vw, 60px) 0 30px; background: rgba(255, 255, 255, 0.09); }
 .footer__bottom { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 32px; }
 .footer__brand { display: flex; align-items: center; gap: 12px; }
-.footer__brand img { width: 44px; height: 44px; border-radius: 12px; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12); flex: none; }
+.footer__brand img { width: 44px; height: 44px; border-radius: var(--brand-icon-radius); flex: none; }
 .footer__brand div { display: flex; flex-direction: column; gap: 4px; }
 .footer__brand strong { font-size: 15px; font-weight: 600; line-height: 1.2; letter-spacing: 0.03em; color: var(--white); }
 .footer__brand .mono { font-size: 8px; letter-spacing: 0.1em; color: var(--text-mute); }
